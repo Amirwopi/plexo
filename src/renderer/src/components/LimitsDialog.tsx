@@ -2,6 +2,7 @@ import { DEFAULT_DOWNLOAD_SCHEDULE, scheduleTime, validSchedule } from '@shared/
 import { PrivacyPage } from './ReportingPreference'
 import { UpdatesPage } from './UpdateIndicator'
 import { HttpBackendPage } from './HttpBackendPage'
+import { ProxyProfilesPage } from './ProxyProfilesPage'
 import { ScheduleFields } from './ScheduleFields'
 import { DATA_LIMIT_PERIODS, dataUsageLabel, nextDataReset } from '@shared/dataLimits'
 import {
@@ -1012,6 +1013,7 @@ function LimitsEditor({
           )}
           {navItem('privacy', 'var(--text-secondary)', 'Privacy', [])}
           {navItem('http-engine', 'var(--text-secondary)', 'HTTP engine', [])}
+          {navItem('proxy-profiles', 'var(--text-secondary)', 'Proxy profiles', [])}
           {navItem('updates', 'var(--text-secondary)', 'Updates', [])}
           <div className={navLabelClass}>Networks</div>
           {interfaces.map((iface) => {
@@ -1031,7 +1033,9 @@ function LimitsEditor({
           })}
         </nav>
         <fieldset disabled={saving} className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-3">
-          {page === 'privacy' ? (
+          {page === 'proxy-profiles' ? (
+            <ProxyProfilesPage />
+          ) : page === 'privacy' ? (
             <PrivacyPage />
           ) : page === 'http-engine' ? (
             <HttpBackendPage />

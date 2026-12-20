@@ -22,6 +22,51 @@ async function shown(plexo: import('./fixtures').PlexoApp, folder: string): Prom
   return toDisplayPath(folder, home)
 }
 
+test.describe('proxy profile management', () => {
+  test('creates, edits, retains credentials, and deletes a redacted profile', async ({
+    plexo,
+    dirs
+  }) => {
+    const page = plexo.page
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Settings' })
+    await dialog.getByRole('button', { name: 'Proxy profiles' }).click()
+    const host = dialog.getByRole('textbox', { name: 'Proxy host' })
+    await host.fill('proxy.example')
+    await dialog.getByRole('textbox', { name: 'Profile name' }).fill('QA Proxy')
+    await dialog.getByRole('switch', { name: 'Use authentication' }).click()
+    await dialog.getByRole('textbox', { name: 'Proxy username' }).fill('test-user')
+    await dialog.getByRole('textbox', { name: 'Proxy password' }).fill('never-render-again')
+    await dialog.getByRole('button', { name: 'Add profile' }).click()
+    const profile = dialog.locator('article', { hasText: 'QA Proxy' })
+    await expect(profile).toContainText('HTTP · proxy.example:8080')
+    await expect(profile).toContainText('Authentication configured')
+
+    const savedProfiles = JSON.parse(
+      await readFile(join(dirs.userData, 'proxy-profiles.json'), 'utf8')
+    )
+    expect(JSON.stringify(savedProfiles)).not.toContain('never-render-again')
+    const listed = await plexo.api.listProxyProfiles()
+    expect(JSON.stringify(listed)).not.toContain('never-render-again')
+
+    await profile.getByRole('button', { name: 'Edit' }).click()
+    await expect(dialog.getByRole('textbox', { name: 'Proxy password' })).toHaveValue('')
+    await expect(dialog.getByRole('textbox', { name: 'Proxy password' })).toHaveAttribute(
+      'placeholder',
+      'Leave blank to keep saved password'
+    )
+    await dialog.getByRole('textbox', { name: 'Profile name' }).fill('Renamed Proxy')
+    await dialog.getByRole('button', { name: 'Save changes' }).click()
+    await expect(dialog.locator('article', { hasText: 'Renamed Proxy' })).toBeVisible()
+    await dialog
+      .locator('article', { hasText: 'Renamed Proxy' })
+      .getByRole('button', { name: 'Delete' })
+      .click()
+    await expect(dialog.getByText('No profiles configured.')).toBeVisible()
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+  })
+})
+
 test.describe('pinned default download location & settings preferences', () => {
   test('Settings dialog opens via status bar button and shortcut', async ({ plexo }) => {
     const page = plexo.page

@@ -1,4 +1,6 @@
 import { stat, statfs } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import {
   clipboard,
   dialog,
@@ -19,6 +21,8 @@ import {
   type ThemeSource
 } from '../../shared/types'
 import { DownloadManager } from '../download/downloadManager'
+import { isAuthorizedIpcFrame } from './authorization'
+import { is } from '@electron-toolkit/utils'
 import { getDefaultDownloadsDir, getHomeDir } from '../download/paths'
 import { listHistory } from '../download/history'
 import { probeUrl } from '../download/probe'
@@ -47,7 +51,7 @@ import {
   canSealPasswords,
   carryOverNetworkPreferences,
   loadSettings,
-  networkPreferencesForWindow,
+  settingsForWindow,
   saveSettings
 } from '../settings'
 import {
@@ -74,6 +78,8 @@ async function openNetworkSettings(): Promise<void> {
 /** Typed wrapper around ipcMain.handle — the channel name picks its args/result shape out of
  * IpcContract, so a handler here that doesn't match what plexoApi (preload) actually calls is a
  * compile error instead of a silent runtime mismatch. */
+let trustedWindow: () => BrowserWindow | null = () => null
+
 function handle<K extends keyof IpcContract>(
   channel: K,
   listener: (
@@ -83,18 +89,31 @@ function handle<K extends keyof IpcContract>(
 ): void {
   ipcMain.handle(IpcChannels[channel], async (event, ...args: IpcContract[K]['args']) => {
     try {
-      const frame = event.senderFrame
-      const expected = new URL(event.sender.getURL())
-      if (
-        !frame ||
-        frame !== event.sender.mainFrame ||
-        new URL(frame.url).origin !== expected.origin
-      ) {
+      const window = trustedWindow()
+      const trustedUrl =
+        is.dev && process.env['ELECTRON_RENDERER_URL']
+          ? process.env['ELECTRON_RENDERER_URL']
+          : pathToFileURL(join(__dirname, '../renderer/index.html')).href
+      if (!trustedUrl || !isAuthorizedIpcFrame(event, window, trustedUrl))
         throw new Error('Untrusted IPC sender.')
-      }
       return await listener(event, ...args)
     } catch (error) {
-      reportFailure(channel, error)
+      // Avoid telemetry of raw IPC errors; malformed renderer data can contain user secrets.
+      const proxyOperation =
+        channel === 'listProxyProfiles' ||
+        channel === 'saveProxyProfile' ||
+        channel === 'deleteProxyProfile' ||
+        channel === 'validateProxyProfile'
+      reportFailure(
+        channel,
+        proxyOperation
+          ? new Error('Proxy profile operation failed.')
+          : new Error(
+              error instanceof Error
+                ? error.message.replace(/password[^\n]*/gi, 'password [redacted]')
+                : 'IPC request failed'
+            )
+      )
       throw error
     }
   })
@@ -112,6 +131,7 @@ async function freeSpace(dir: string): Promise<number | null> {
 }
 
 export function registerIpcHandlers(getWindow: () => BrowserWindow | null): DownloadManager {
+  trustedWindow = getWindow
   // The main process keeps the network list, for downloads and the window alike.
   const networks = new NetworkMonitor(async (list) => {
     // First, so no connection opens without a proxy saved under the network's old id.
@@ -185,6 +205,14 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
   // Answered via sendSync from the preload, which blocks the page until returnValue is set — so a
   // throw here must still reply (with no saved values) rather than leave the window never showing.
   ipcMain.on(IpcChannels.getInitialState, async (event) => {
+    const trustedUrl =
+      is.dev && process.env['ELECTRON_RENDERER_URL']
+        ? process.env['ELECTRON_RENDERER_URL']
+        : pathToFileURL(join(__dirname, '../renderer/index.html')).href
+    if (!isAuthorizedIpcFrame(event, trustedWindow(), trustedUrl)) {
+      event.returnValue = undefined
+      return
+    }
     try {
       const settings = await loadSettings()
       const { destinationDir, defaultDestinationDir } = settings
@@ -210,7 +238,9 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
         downloadsDir: getDefaultDownloadsDir(),
         themeSource: currentThemeSource(),
         // Proxy passwords stay in the main process: the window only learns there is one.
-        networkPreferences: networkPreferencesForWindow(settings.networkPreferences ?? {}),
+        networkPreferences:
+          settingsForWindow({ networkPreferences: settings.networkPreferences })
+            .networkPreferences ?? {},
         downloadsAtOnce: settings.downloadsAtOnce ?? DOWNLOADS_AT_ONCE.default,
         speedLimit: settings.speedLimit,
         slowMode: settings.slowMode ?? false,

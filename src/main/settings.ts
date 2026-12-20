@@ -31,8 +31,8 @@ const VALID_PROXY_TYPES: readonly ProxyType[] = ['http', 'https', 'socks4', 'soc
  * does too. */
 type SavedProxy = ProxyConfig & { sealedPassword?: string }
 
-/** Proxy passwords by network id, when this computer has no keychain to seal them with: kept
- * until Plexo quits rather than written in the clear. */
+/** Proxy passwords without a keychain stay in memory until Plexo quits. Keys identify a
+ * credential slot, not a network or URL, so separate settings cannot accidentally share secrets. */
 const inMemory = new Map<string, string>()
 
 /** As for the news server's password: never written in the clear, and on Linux without a
@@ -78,6 +78,8 @@ function sanitizeProxyConfig(value: unknown): SavedProxy | undefined {
     value.port <= 65535
       ? value.port
       : 8080
+  const id = typeof value.id === 'string' && value.id.trim() ? value.id.trim() : undefined
+  const name = typeof value.name === 'string' ? value.name.trim().slice(0, 100) : undefined
   const username =
     typeof value.username === 'string' && value.username.length > 0 ? value.username : undefined
   const password =
@@ -92,43 +94,63 @@ function sanitizeProxyConfig(value: unknown): SavedProxy | undefined {
     type,
     host,
     port,
+    ...(id ? { id } : {}),
+    ...(name ? { name } : {}),
     ...(username ? { username } : {}),
     ...(password ? { password } : {}),
     ...(sealedPassword ? { sealedPassword } : {})
   }
 }
 
-/** Each network's preferences with `change` applied to its proxy, the others as they are. */
-function mapProxies(
-  preferences: NetworkPreferences,
-  change: (proxy: SavedProxy, id: string) => ProxyConfig
-): NetworkPreferences {
-  return Object.fromEntries(
-    Object.entries(preferences).map(([id, preference]) => [
-      id,
-      preference.proxy ? { ...preference, proxy: change(preference.proxy, id) } : preference
-    ])
-  )
+function proxyCredentialKey(id: string): string {
+  return `network:${id}`
 }
 
-/** As the main process uses it: its password unsealed, for the proxy connection. */
-function unsealed({ sealedPassword, password, ...proxy }: SavedProxy, id: string): ProxyConfig {
-  const known = inMemory.get(id) ?? (sealedPassword ? unseal(sealedPassword) : password)
+/** Maps every proxy in settings without exposing or duplicating credential-handling rules. */
+function mapAllProxies(
+  settings: AppSettings,
+  change: (proxy: SavedProxy, key: string) => ProxyConfig
+): AppSettings {
   return {
-    ...proxy,
-    ...(known ? { password: known } : {}),
-    // One this session can't unseal is still saved: left blank in the window, it stays.
-    ...(known || sealedPassword ? { hasPassword: true } : {})
+    ...settings,
+    ...(settings.networkPreferences && {
+      networkPreferences: Object.fromEntries(
+        Object.entries(settings.networkPreferences).map(([id, preference]) => [
+          id,
+          preference.proxy
+            ? { ...preference, proxy: change(preference.proxy, proxyCredentialKey(id)) }
+            : preference
+        ])
+      )
+    })
   }
 }
 
-/** What the window may see: whether there's a password, never the password itself. */
-export function networkPreferencesForWindow(preferences: NetworkPreferences): NetworkPreferences {
-  return mapProxies(preferences, (proxy) => ({ ...proxy, password: undefined }))
+/** As the main process uses it: passwords unsealed for connections. */
+function unsealSettings(settings: AppSettings): AppSettings {
+  return mapAllProxies(settings, ({ sealedPassword, password, ...proxy }, key) => {
+    const known = inMemory.get(key) ?? (sealedPassword ? unseal(sealedPassword) : password)
+    return {
+      ...proxy,
+      ...(known ? { password: known } : {}),
+      ...(known || sealedPassword ? { hasPassword: true } : {})
+    }
+  })
 }
 
-/** A password from before they were sealed, sealed now. Left as it was when this computer has no
- * keychain: written in the clear by an older version, it would otherwise be lost. */
+/** What the window may see: whether there's a password, never the password itself. */
+export function settingsForWindow(settings: AppSettings): AppSettings {
+  return mapAllProxies(settings, ({ password, sealedPassword, ...proxy }) => {
+    void sealedPassword
+    return {
+      ...proxy,
+      password: undefined,
+      hasPassword: Boolean(password || sealedPassword || proxy.hasPassword)
+    }
+  })
+}
+
+/** A password from before it was sealed, sealed now where the keychain is usable. */
 function sealedFromClear({ password, ...proxy }: SavedProxy): SavedProxy {
   const sealedPassword = password ? seal(password) : undefined
   return sealedPassword ? { ...proxy, sealedPassword } : { ...proxy, ...(password && { password }) }
@@ -136,52 +158,71 @@ function sealedFromClear({ password, ...proxy }: SavedProxy): SavedProxy {
 
 /** The settings as the file keeps them: no proxy password in the clear that can be sealed. */
 function passwordsSealed(settings: AppSettings): AppSettings {
-  return settings.networkPreferences
-    ? { ...settings, networkPreferences: mapProxies(settings.networkPreferences, sealedFromClear) }
-    : settings
+  return mapAllProxies(settings, sealedFromClear)
 }
 
-/** The networks as the window sends them, each proxy's password as the file will keep it: a new
- * one sealed (or, with no keychain, kept for this session), '' clearing it, and none keeping the
- * one already saved — the window never has it to send back — as long as it's still for the same
- * proxy and username. Sent with another type, host, port or username, it's dropped: a password
- * never goes to a proxy it wasn't typed for. */
-function withSavedPasswords(sent: unknown, saved: NetworkPreferences): unknown {
+/** Preserve a saved secret only when the proxy endpoint and username are unchanged. */
+function keepProxyPassword(
+  sent: unknown,
+  saved: SavedProxy | undefined,
+  key: string
+): Record<string, unknown> | undefined {
+  const next = sanitizeProxyConfig(sent)
+  if (!next) {
+    inMemory.delete(key)
+    return undefined
+  }
+  const fields: Record<string, unknown> = {
+    ...next,
+    password: undefined,
+    sealedPassword: undefined
+  }
+  const raw = isRecord(sent) ? sent : {}
+  if (typeof raw.password === 'string' && raw.password !== '') {
+    const sealedPassword = seal(raw.password)
+    if (sealedPassword) {
+      inMemory.delete(key)
+      fields.sealedPassword = sealedPassword
+    } else {
+      inMemory.set(key, raw.password)
+      fields.hasPassword = true
+    }
+  } else if (raw.password === undefined && saved && sameProxyEndpoint(saved, next)) {
+    if (saved.sealedPassword) fields.sealedPassword = saved.sealedPassword
+    else if (saved.password) fields.password = saved.password
+    else if (inMemory.has(key)) fields.hasPassword = true
+  } else {
+    inMemory.delete(key)
+  }
+  return fields
+}
+
+/** Merges renderer network-proxy credentials into saved settings without ever writing a newly
+ * entered password in cleartext. Password retention is scoped to one network id and endpoint. */
+function withSavedProxyPasswords(sent: unknown, saved: AppSettings): unknown {
   if (!isRecord(sent)) return sent
-  // A network left out is reset: its password goes with it.
-  for (const id of inMemory.keys()) if (!(id in sent)) inMemory.delete(id)
-  const result: Record<string, unknown> = {}
-  for (const [id, value] of Object.entries(sent)) {
-    if (!isRecord(value) || !isRecord(value.proxy)) {
-      inMemory.delete(id)
-      result[id] = value
+  const result = { ...sent }
+  if (!('networkPreferences' in sent)) return result
+
+  const preferences = isRecord(sent.networkPreferences) ? sent.networkPreferences : {}
+  const oldPreferences = saved.networkPreferences ?? {}
+  const nextPreferences: Record<string, unknown> = {}
+  const liveKeys = new Set<string>()
+  for (const [id, value] of Object.entries(preferences)) {
+    if (!isRecord(value) || !('proxy' in value)) {
+      nextPreferences[id] = value
       continue
     }
-    const { password } = value.proxy
-    // Only a password: nothing sealed comes from the window.
-    const fields = { ...value.proxy, password: undefined, sealedPassword: undefined }
-    let proxy: Record<string, unknown> = fields
-    const kept = saved[id]?.proxy as SavedProxy | undefined
-    const next = sanitizeProxyConfig(fields)
-    if (password === undefined && kept && next && sameProxyEndpoint(kept, next)) {
-      proxy = {
-        ...fields,
-        ...(kept.sealedPassword && { sealedPassword: kept.sealedPassword }),
-        ...(kept.password && { password: kept.password })
-      }
-    } else if (typeof password === 'string' && password !== '') {
-      const sealedPassword = seal(password)
-      if (sealedPassword) {
-        inMemory.delete(id)
-        proxy = { ...fields, sealedPassword }
-      } else {
-        inMemory.set(id, password)
-      }
-    } else {
-      inMemory.delete(id)
-    }
-    result[id] = { ...value, proxy }
+    const key = proxyCredentialKey(id)
+    liveKeys.add(key)
+    const previous = oldPreferences[id]?.proxy as SavedProxy | undefined
+    const proxy = keepProxyPassword(value.proxy, previous, key)
+    nextPreferences[id] = { ...value, ...(proxy ? { proxy } : { proxy: undefined }) }
   }
+  for (const key of inMemory.keys()) {
+    if (key.startsWith('network:') && !liveKeys.has(key)) inMemory.delete(key)
+  }
+  result.networkPreferences = nextPreferences
   return result
 }
 
@@ -257,6 +298,12 @@ function sanitizeSettings(parsed: unknown): AppSettings {
   if (parsed.networkPreferences !== undefined) {
     settings.networkPreferences = sanitizeNetworkPreferences(parsed.networkPreferences)
   }
+  if (typeof parsed.telegramProxyProfileId === 'string') {
+    settings.telegramProxyProfileId = parsed.telegramProxyProfileId
+  }
+  if (typeof parsed.torrentProxyProfileId === 'string') {
+    settings.torrentProxyProfileId = parsed.torrentProxyProfileId
+  }
   const speedLimit = byteCount(parsed.speedLimit)
   if (speedLimit !== undefined) settings.speedLimit = speedLimit
   const slowModeSpeed = byteCount(parsed.slowModeSpeed)
@@ -278,10 +325,7 @@ function sanitizeSettings(parsed: unknown): AppSettings {
 export async function loadSettings(): Promise<AppSettings> {
   // Reading can fall back to defaults; only a save must not act on a failed read.
   try {
-    const settings = sanitizeSettings(await readJson(settingsPath()))
-    return settings.networkPreferences
-      ? { ...settings, networkPreferences: mapProxies(settings.networkPreferences, unsealed) }
-      : settings
+    return unsealSettings(sanitizeSettings(await readJson(settingsPath())))
   } catch {
     return {}
   }
@@ -291,8 +335,8 @@ export async function loadSettings(): Promise<AppSettings> {
  * there are none, or no keychain to seal them with. */
 export async function sealProxyPasswords(): Promise<void> {
   if (!canSealPasswords()) return
-  const { networkPreferences } = sanitizeSettings(await readJson(settingsPath()))
-  const inClear = Object.values(networkPreferences ?? {}).some((preference) =>
+  const settings = sanitizeSettings(await readJson(settingsPath()))
+  const inClear = Object.values(settings.networkPreferences ?? {}).some((preference) =>
     Boolean(preference.proxy?.password)
   )
   if (!inClear) return
@@ -310,15 +354,10 @@ export function saveSettings(patch: unknown): Promise<void> {
   }
   return updateJson(settingsPath(), (current) => {
     const saved = sanitizeSettings(current)
-    const merged = { ...saved, ...(isRecord(patch) ? patch : {}) }
+    const safePatch = withSavedProxyPasswords(patch, saved)
+    const merged = { ...saved, ...(isRecord(safePatch) ? safePatch : {}) }
     if (isRecord(patch) && 'defaultDestinationDir' in patch && !patch.defaultDestinationDir) {
       delete (merged as Record<string, unknown>).defaultDestinationDir
-    }
-    if (isRecord(patch) && patch.networkPreferences !== undefined) {
-      merged.networkPreferences = withSavedPasswords(
-        patch.networkPreferences,
-        saved.networkPreferences ?? {}
-      ) as NetworkPreferences
     }
     return passwordsSealed(sanitizeSettings(merged))
   })

@@ -1,6 +1,6 @@
 {
   "name": "plexo",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Speed up downloads by combining multiple network connections in parallel",
   "main": "./out/main/index.js",
   "author": "Anmol Kapil",
@@ -24,6 +24,7 @@
     "native:build": "node scripts/build-native.mjs",
     "native:smoke": "node scripts/smoke-native.mjs",
     "test:rust-adapter": "node scripts/test-rust-adapter.mjs",
+    "test:proxy-profiles": "node --experimental-strip-types --test scripts/test-proxy-profiles.mjs scripts/test-proxy-ipc.mjs",
     "postinstall": "patch-package && install-electron && electron-builder install-app-deps",
     "build:unpack": "npm run build && electron-builder --dir",
     "build:win": "npm run build && npm run native:build && electron-builder --win --x64",

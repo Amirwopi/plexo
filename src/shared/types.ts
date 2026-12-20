@@ -570,6 +570,8 @@ export interface ProxyConfig {
   type: ProxyType
   host: string
   port: number
+  /** Stable identifier for a saved HTTP proxy profile. */
+  id?: string
   /** Optional label shown in Settings and connection-choice UI. */
   name?: string
   username?: string
@@ -654,9 +656,10 @@ export interface AppSettings {
   httpBackend?: 'rust' | 'typescript'
   /** Whether unsupported Rust requests may use the TypeScript HTTP transfer implementation. */
   httpFallback?: boolean
-  telegramProxy?: ProxyConfig
-  torrentProxy?: ProxyConfig
-  httpProxyProfiles?: ProxyConfig[]
+  /** Saved proxy profile assigned to Telegram connections. */
+  telegramProxyProfileId?: string
+  /** Saved proxy profile assigned to torrent peers and trackers. */
+  torrentProxyProfileId?: string
 }
 
 /** bytes: MB/s. bits: Mbps, as internet plans and speed tests count them. */
