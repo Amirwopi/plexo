@@ -124,7 +124,8 @@ export class PlexoApp {
 
   constructor(
     readonly dirs: { userData: string; dest: string },
-    private extraEnv: Record<string, string> = {}
+    private extraEnv: Record<string, string> = {},
+    private executablePath?: string
   ) {}
 
   /** `args` follow the app on its command line, as a link the OS hands over would. */
@@ -134,7 +135,8 @@ export class PlexoApp {
     while (true) {
       try {
         this.electronApp = await electron.launch({
-          args: electronArgs(PROJECT_ROOT, args),
+          ...(this.executablePath ? { executablePath: this.executablePath } : {}),
+          args: this.executablePath ? args : electronArgs(PROJECT_ROOT, args),
           env: {
             ...(process.env as Record<string, string>),
             PLEXO_USER_DATA: this.dirs.userData,
@@ -717,7 +719,16 @@ export const test = base.extend<Fixtures>({
   },
 
   plexo: async ({ dirs, appEnv }, use, testInfo) => {
-    const app = new PlexoApp(dirs, { ...appEnv })
+    const packagedExe = process.env.PLEXO_E2E_PACKAGED_EXE || undefined
+    const appEnvWithPackagedTest = packagedExe
+      ? {
+          PLEXO_E2E_PACKAGED_TEST: '1',
+          PLEXO_E2E_INTERFACES: interfacesEnv(NETWORKS),
+          PLEXO_E2E_STREAMS: '2',
+          ...appEnv
+        }
+      : { ...appEnv }
+    const app = new PlexoApp(dirs, appEnvWithPackagedTest, packagedExe)
     await app.launch()
     await use(app)
     if (testInfo.status !== testInfo.expectedStatus) {

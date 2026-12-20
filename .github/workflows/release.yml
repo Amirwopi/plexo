@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a version tag (git tag v1.0.0-rc.15 && git push origin v1.0.0-rc.15) builds every OS
+# Pushing a version tag (git tag v1.0.0-rc.15 && git push origin v1.0.0-rc.15) builds supported OSes
 # and leaves a draft GitHub Release. Apps only see it once the draft is published.
 #
 # Run by hand (gh workflow run release.yml --ref <branch>) it's a dry run: the same builds, signed
@@ -19,12 +19,10 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: macos-latest
-            target: --mac
           - os: windows-latest
-            target: --win
+            target: --win --x64
           - os: ubuntu-latest
-            target: --linux
+            target: --linux --x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -43,12 +41,17 @@ jobs:
           test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
           node scripts/release-notes.mjs "$GITHUB_REF_NAME" --changelog > /dev/null
 
-      - name: Install rpmbuild
+      - name: Install Linux packaging tools
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y rpm
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'Windows' && 'x86_64-pc-windows-msvc' || 'x86_64-unknown-linux-gnu' }}
 
       - name: Build app
         env:
@@ -67,45 +70,13 @@ jobs:
             npx --no-install sentry-cli sourcemaps upload --release "plexo@$(node -p "require('./package.json').version")" out
           fi
 
-      # Without the certificate secrets the Mac build is unsigned, and can't update itself; without
-      # the API key ones it's signed but not notarized. electron-builder's own CSC_LINK import, as
-      # documented; it needs 26.16.1+, before which it unlocked its keychain with the wrong password
-      # (electron-userland/electron-builder#10101). Exported on the Mac only: Windows would
-      # otherwise try to sign with CSC_LINK too.
       - name: Package
-        shell: bash
-        env:
-          MAC_CERTIFICATE_P12_BASE64: ${{ secrets.MAC_CERTIFICATE_P12_BASE64 }}
-          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-        run: |
-          signed=
-          if [ "$RUNNER_OS" = macOS ] && [ -n "$MAC_CERTIFICATE_P12_BASE64" ]; then
-            signed=1
-            export CSC_LINK="$MAC_CERTIFICATE_P12_BASE64" CSC_KEY_PASSWORD="$MAC_CERTIFICATE_PASSWORD"
-          fi
-          if [ "$RUNNER_OS" = macOS ] && [ -n "$APPLE_API_KEY_P8" ]; then
-            echo "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/apple-api-key.p8"
-            export APPLE_API_KEY="$RUNNER_TEMP/apple-api-key.p8"
-          fi
-          npx electron-builder ${{ matrix.target }} --publish never
-          # electron-builder builds unsigned, quietly, when it finds no identity; such a build could
-          # never install an update over a signed one.
-          if [ -n "$signed" ]; then
-            for app in dist/mac/Plexo.app dist/mac-arm64/Plexo.app; do
-              codesign --verify --deep --strict "$app"
-              # -dvv: plain -dv leaves the Authority lines out.
-              codesign -dvv "$app" 2>&1 | grep "^Authority=Developer ID Application" > /dev/null
-            done
-          fi
+        run: npx electron-builder ${{ matrix.target }} --publish never
 
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ runner.os }}
           path: |
-            dist/*.dmg
             dist/*.zip
             dist/*.exe
             dist/*.AppImage

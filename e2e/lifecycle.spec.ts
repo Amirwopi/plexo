@@ -238,11 +238,6 @@ test.describe('window close with active downloads @smoke', () => {
     plexo,
     serve
   }) => {
-    test.skip(
-      process.platform === 'darwin',
-      'minimize to tray on window close is for Windows and Linux'
-    )
-
     const origin = await serve({ size: SIZE, bytesPerSecond: 256 * 1024 })
     const reached = origin.hold(6 * BLOCK)
     await plexo.start(origin.url(), origin.sha256, { connections: 2 })

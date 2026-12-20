@@ -1,0 +1,20 @@
+[package]
+name = "plexo-napi"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+name = "plexo_core_native"
+
+[dependencies]
+napi = { version = "3", features = ["napi8", "async", "tokio_rt"] }
+napi-derive = "3"
+plexo-core = { path = "../plexo-core" }
+plexo-http = { path = "../plexo-http" }
+
+[build-dependencies]
+napi-build = "2"

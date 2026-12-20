@@ -4,7 +4,7 @@
   const $ = (id) => document.getElementById(id)
   const repo = 'https://github.com/anmolkapil/plexo'
   const latestReleaseURL = repo + '/releases/latest'
-  const labels = { mac: 'macOS', win: 'Windows', linux: 'Linux' }
+  const labels = { win: 'Windows', linux: 'Linux' }
   const sectionIds = ['features', 'downloads', 'faq', 'support']
   const sectionLinks = Array.from(document.querySelectorAll('.nav-section-link'))
   const pageSections = sectionIds.map((id) => $(id)).filter(Boolean)
@@ -101,7 +101,7 @@
           '**Archive (.tar.gz):** extract it and run plexo from the extracted folder — no FUSE needed.',
           'tar xzf plexo-*.tar.gz'
         ],
-        ['Using more than one network requires **Linux kernel 5.7 or newer**.']
+        ['Selected-network binding depends on the Linux kernel, namespace and runtime permissions. A rejected bind is reported; Plexo will not switch to another interface.']
       ],
       fix: [
         'AppImage won’t start on Ubuntu 24.04 or newer? Install FUSE first:',
@@ -109,7 +109,7 @@
       ]
     }
   }
-  let selectedOS = 'mac'
+  let selectedOS = 'win'
 
   function selectOS(os) {
     selectedOS = os
@@ -178,21 +178,15 @@
       .split('**')
       .forEach((part, index) => node.append(index % 2 ? element('strong', '', part) : part))
   }
-  function architectureName(os, arch) {
-    if (arch === 'any') return 'x64 & ARM64'
-    if (arch === 'arm64') return os === 'mac' ? 'Apple silicon' : 'ARM64'
-    return os === 'mac' ? 'Intel' : 'Intel / AMD'
+  function architectureName() {
+    return 'x64'
   }
-  function architectureNote(os, arch) {
-    if (os === 'mac')
-      return arch === 'arm64' ? 'Macs with an M-series chip' : 'Macs with an Intel processor'
-    if (arch === 'any') return 'One installer for both architectures'
-    return arch === 'arm64' ? 'ARM 64-bit computers' : 'Intel and AMD 64-bit'
+  function architectureNote() {
+    return 'Intel and AMD 64-bit computers'
   }
   function formatLabel(kind) {
     return (
       {
-        dmg: 'Disk image (.dmg)',
         exe: 'Installer (.exe)',
         appimage: 'AppImage',
         deb: 'Debian / Ubuntu (.deb)',
@@ -255,7 +249,6 @@
   }
   function renderInstallGuide(os) {
     const guide = installGuides[os]
-    // The Mac app is notarized, so it opens like any other app and needs no guide.
     if (!guide) return document.createDocumentFragment()
     const details = element('details', 'install-help')
     const summary = document.createElement('summary')
@@ -278,9 +271,8 @@
   }
   function placeholderPanels(message) {
     const choices = {
-      mac: ['Apple silicon (ARM64)', 'Intel (x64)'],
-      win: ['Intel / AMD (x64) and ARM64'],
-      linux: ['Intel / AMD (x86_64)', 'ARM64']
+      win: ['Windows x64'],
+      linux: ['Linux x86_64']
     }
     Object.keys(choices).forEach((os) => {
       const panel = $('panel-' + os)
@@ -392,7 +384,7 @@
     const group = model.groups.find((group) => group.os === env.os)
     const candidates = group?.rows || []
     const universal = candidates.find((asset) => asset.arch === 'any')
-    // Never silently default an unknown chip to ARM64 or x64.
+    // Never silently recommend a build for an unknown architecture.
     const primary = universal || (env.arch && candidates.find((asset) => asset.arch === env.arch))
     if (primary) {
       $('primary-title').textContent = 'Download for ' + labels[env.os]
@@ -419,7 +411,7 @@
     } else {
       $('primary-title').textContent = 'Download Plexo'
       if (env.os === 'mobile') {
-        const suggestedOS = /Android/i.test(navigator.userAgent) ? 'linux' : 'mac'
+        const suggestedOS = /Android/i.test(navigator.userAgent) ? 'linux' : 'win'
         const suggestedGroup =
           model.groups.find((candidate) => candidate.os === suggestedOS) || model.groups[0]
         const suggested =
@@ -431,7 +423,7 @@
           : (env.arch ? architectureName(suggestedOS, env.arch) + ' · ' : '') +
             (release.tag_name || 'Latest')
       } else {
-        $('hero-download-info').textContent = 'Available for macOS, Windows & Linux'
+      $('hero-download-info').textContent = 'Available for Windows and Linux'
       }
     }
   }
@@ -457,7 +449,7 @@
         'Couldn’t load the latest builds. You can still download from GitHub.'
       $('release-meta').classList.add('is-loaded')
       $('hero-download-info').textContent =
-        'macOS, Windows & Linux · Choose your build in All downloads'
+        'Windows & Linux · Choose your build in All downloads'
       placeholderPanels('Choose a build from the release assets.')
     } finally {
       clearTimeout(timeout)

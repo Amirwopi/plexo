@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#0A0A0B" />
     <meta
       name="description"
-      content="A free, open-source download manager for macOS, Windows and Linux that combines your internet connections to download files and torrents faster."
+      content="A free, open-source download manager for Windows and Linux that combines your internet connections to download files and torrents faster."
     />
     <title>Plexo — Free download manager that combines your networks</title>
     <link rel="canonical" href="https://getplexo.app/" />
@@ -35,7 +35,7 @@
         "image": "https://getplexo.app/og.png",
         "description": "A free, open-source download manager that combines your internet connections to download files and torrents faster.",
         "applicationCategory": "UtilitiesApplication",
-        "operatingSystem": "macOS, Windows, Linux",
+        "operatingSystem": "Windows, Linux",
         "downloadUrl": "https://github.com/anmolkapil/plexo/releases/latest",
         "license": "https://opensource.org/licenses/MIT",
         "isAccessibleForFree": true,
@@ -368,7 +368,7 @@
                 ><span class="hero-sponsor-badge">4K+ visitors a day</span>
               </button>
             </div>
-            <p id="hero-download-info">macOS, Windows &amp; Linux</p>
+            <p id="hero-download-info">Windows &amp; Linux</p>
             <div id="hero-alternates"></div>
           </div>
           <!-- LIVE HERO WIDGET -->
@@ -2190,29 +2190,13 @@
             </div>
           </div>
           <div class="download-box">
-            <div class="os-tabs" role="tablist" aria-label="Operating system">
-              <button
-                type="button"
-                role="tab"
-                id="tab-mac"
-                aria-selected="true"
-                aria-controls="panel-mac"
-                tabindex="0"
-                data-os="mac"
-              >
-                <svg class="os-icon os-icon-apple" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09Zm3.377-3.065C16.372 2.819 16.929 1.403 16.774 0c-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.56-1.701Z"
-                  />
-                </svg>
-                <span>macOS</span></button
-              ><button
+            <div class="os-tabs" role="tablist" aria-label="Operating system"><button
                 type="button"
                 role="tab"
                 id="tab-win"
-                aria-selected="false"
+                aria-selected="true"
                 aria-controls="panel-win"
-                tabindex="-1"
+                tabindex="0"
                 data-os="win"
               >
                 <svg class="os-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -2242,13 +2226,6 @@
                 <span>Linux</span>
               </button>
             </div>
-            <div
-              id="panel-mac"
-              class="os-panel"
-              role="tabpanel"
-              aria-labelledby="tab-mac"
-              tabindex="0"
-            ></div>
             <div
               id="panel-win"
               class="os-panel"
@@ -2415,15 +2392,9 @@
                     color: #a1a1a8;
                   "
                 >
-                  The Mac app is signed with an Apple Developer ID provided by
-                  <a href="https://github.com/DhananjayBhosale">Dhananjay Bhosale</a> and notarized
-                  by Apple, so it opens without a warning. The Windows installer isn't code-signed
-                  yet, so Windows may show a security warning the first time you open Plexo. Follow
-                  the first-launch steps under Downloads for Windows. You only need to do this once,
-                  and the full source code is available on GitHub. Code-signing licenses cost money;
-                  if you'd like to help remove this warning, consider
-                  <a href="https://github.com/sponsors/anmolkapil">sponsoring Plexo</a> so the
-                  project can cover them.
+                  Windows may show a security warning the first time you open Plexo. Follow the
+                  first-launch steps under Downloads for Windows. The source code is available on
+                  GitHub.
                 </p>
               </details>
 
@@ -2445,31 +2416,6 @@
                   No. Plexo combines connections only for downloads started inside Plexo. It isn't a
                   VPN and doesn't change how browsers, games, streaming apps, or other software use
                   the internet.
-                </p>
-              </details>
-
-              <details class="faq-item" name="faq">
-                <summary>
-                  How do I use Android USB tethering on a Mac?<span aria-hidden="true">+</span>
-                </summary>
-                <p
-                  style="
-                    margin: 0 0 24px;
-                    max-width: 720px;
-                    font-size: 16px;
-                    line-height: 1.65;
-                    color: #a1a1a8;
-                  "
-                >
-                  macOS doesn't support Android USB tethering by itself. Install
-                  <a href="https://github.com/XiaoMiku01/TetherKit">TetherKit</a>, connect your
-                  phone by USB, then turn on <strong>USB tethering</strong> in your phone's hotspot
-                  and tethering settings. Once macOS shows it as a network connection, Plexo can use
-                  it. Follow the
-                  <a
-                    href="https://github.com/anmolkapil/plexo#use-an-android-phone-over-usb-on-macos"
-                    >full Android USB tethering tutorial</a
-                  >.
                 </p>
               </details>
             </div>
@@ -2575,8 +2521,7 @@
                   Plexo is free and open source.
                   <span style="color: #a1a1a8"
                     >If it helps you, support the project by starring it, sharing it, reporting
-                    problems, or sponsoring the code-signing licenses needed to remove the macOS and
-                    Windows security warnings.</span
+                    problems, or sponsoring the project.</span
                   >
                 </p>
                 <div

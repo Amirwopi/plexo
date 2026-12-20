@@ -56,6 +56,21 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace --locked
+        working-directory: native
+
+      - name: Build Linux x64 native module
+        run: npm run native:build
+
+      - name: Smoke-test Linux native module
+        run: npm run native:smoke
+
       # Electron needs a display even with its window hidden.
       - name: Run smoke tests
         run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -noreset" npm run test:e2e:smoke

@@ -106,7 +106,6 @@ export function DownloadsScreen(): React.JSX.Element {
   const { busy } = useDownloadActionsState()
   const [searchQuery, setSearchQuery] = useState('')
   const searchInputRef = useRef<HTMLInputElement>(null)
-  const isMac = window.plexo.platform === 'darwin'
   const tokens = useMemo(() => searchTokens(searchQuery), [searchQuery])
   const isSearching = tokens.length > 0
   const [now, setNow] = useState(() => Date.now())
@@ -164,7 +163,7 @@ export function DownloadsScreen(): React.JSX.Element {
   // picking a filter whenever frames were slow to come, as in a hidden window.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      const command = isMac ? event.metaKey : event.ctrlKey
+      const command = event.ctrlKey
       const target = event.target
       if (
         event.defaultPrevented ||
@@ -205,7 +204,7 @@ export function DownloadsScreen(): React.JSX.Element {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [items, chosen, perform, isMac])
+  }, [items, chosen, perform])
 
   // What the toolbar offers: the two actions most needed for what's selected as buttons, and
   // the rest of what the menu does for the selection behind More, so six never need more room.
@@ -272,7 +271,7 @@ export function DownloadsScreen(): React.JSX.Element {
                   </InputGroupButton>
                 ) : (
                   <kbd className="hidden font-mono text-[10px] text-muted-foreground/60 select-none sm:inline-block">
-                    {isMac ? '⌘F' : 'Ctrl+F'}
+                    {'Ctrl+F'}
                   </kbd>
                 )}
               </InputGroupAddon>
@@ -453,8 +452,8 @@ const PLACEHOLDER_NETWORKS = [
   { solid: 'var(--icon-muted)', label: 'USB' },
   { solid: 'var(--icon-muted)', label: 'Ethernet' }
 ]
-const PASTE_SHORTCUT = window.plexo.platform === 'darwin' ? '⌘V' : 'Ctrl+V'
-const NEW_SHORTCUT = window.plexo.platform === 'darwin' ? '⌘N' : 'Ctrl+N'
+const PASTE_SHORTCUT = 'Ctrl+V'
+const NEW_SHORTCUT = 'Ctrl+N'
 
 /** Nothing listed yet: how to start one — or, with no network connected, how to get one. */
 function EmptyState(): React.JSX.Element {

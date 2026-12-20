@@ -12,8 +12,7 @@ import { ToggleGroup, ToggleGroupItem } from './ui/toggle-group'
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip'
 import { UpdateIndicator } from './UpdateIndicator'
 
-const isMac = window.plexo.platform === 'darwin'
-const SETTINGS_SHORTCUT = isMac ? '⌘,' : 'Ctrl+,'
+const SETTINGS_SHORTCUT = 'Ctrl+,'
 /** MB/s or Mbps for every speed in the app; sits with the theme toggle as a view preference. */
 function SpeedUnitToggle(): React.JSX.Element {
   const speedUnit = useAppStore((store) => store.speedUnit)

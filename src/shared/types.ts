@@ -508,12 +508,70 @@ export type DownloadUpdate =
  * cryptic OS device name (e.g. "feth0") get a real label, and a color distinct from its
  * kind's default. Persisted in the main process, independent of any single download. */
 export type ProxyType = 'http' | 'https' | 'socks4' | 'socks5'
+export type ProxyProtocol = 'http' | 'socks5'
+
+/** Renderer-safe description of a saved proxy; credentials are only entered through settings IPC. */
+export interface ProxyProfileSummary {
+  id: string
+  name?: string
+  type: ProxyProtocol
+  host: string
+  port: number
+  username?: string
+  hasPassword: boolean
+  enabled: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+/** Input used by Settings CRUD. A password is never returned by profile listing or retrieval. */
+export interface ProxyProfileInput {
+  id?: string
+  name?: string
+  type: ProxyProtocol
+  host: string
+  port: number
+  username?: string
+  /** Omit to retain an existing password; empty string clears it. */
+  password?: string
+  enabled: boolean
+}
+
+/** Main-process-only resolved profile. Never expose through renderer IPC. */
+export interface ResolvedProxyProfile extends ProxyProfileSummary {
+  password?: string
+}
+
+/** HTTP-connect proxy settings. Credentials are populated and consumed only in the main process. */
+export interface HttpProxyConfig {
+  protocol: 'http'
+  secure?: boolean
+  host: string
+  port: number
+  username?: string
+  password?: string
+  hasPassword?: boolean
+}
+
+/** SOCKS5 proxy settings. Credentials are populated and consumed only in the main process. */
+export interface Socks5ProxyConfig {
+  protocol: 'socks5'
+  host: string
+  port: number
+  username?: string
+  password?: string
+  hasPassword?: boolean
+}
+
+export type RuntimeProxyConfig = HttpProxyConfig | Socks5ProxyConfig
 
 export interface ProxyConfig {
   enabled: boolean
   type: ProxyType
   host: string
   port: number
+  /** Optional label shown in Settings and connection-choice UI. */
+  name?: string
   username?: string
   /** Only the main process holds it, as the proxy connection needs it: app-settings.json keeps
    * it sealed (see main/settings.ts), and the window is never sent it. What the window sends
@@ -592,6 +650,13 @@ export interface AppSettings {
   /** How speeds are shown everywhere; sizes stay in bytes either way. */
   speedUnit?: SpeedUnit
   browserExtensionUsed?: boolean
+  /** HTTP engine selection; legacy installs remain on TypeScript until Rust is explicitly chosen. */
+  httpBackend?: 'rust' | 'typescript'
+  /** Whether unsupported Rust requests may use the TypeScript HTTP transfer implementation. */
+  httpFallback?: boolean
+  telegramProxy?: ProxyConfig
+  torrentProxy?: ProxyConfig
+  httpProxyProfiles?: ProxyConfig[]
 }
 
 /** bytes: MB/s. bits: Mbps, as internet plans and speed tests count them. */
@@ -605,9 +670,26 @@ export const DEFAULT_SLOW_MODE_SPEED = 2 * 1024 ** 2
 
 /** Everything the renderer needs for its first paint, read synchronously by the preload so no
  * saved value flashes in over a default a moment after launch. */
+export interface HttpBackendDiagnostics {
+  selectedBackend: 'rust' | 'typescript'
+  backendUsed: 'rust' | 'typescript' | null
+  fallbackReason: string | null
+  nativeAvailable: boolean
+  nativeVersion: string | null
+  interfaceBinding: 'available' | 'unavailable' | 'unknown'
+  activeCount: number
+  engineState: 'not-found' | 'loaded' | 'initializing' | 'initialized' | 'failed'
+  initializationError: string | null
+  lastBackendFailure: string | null
+  fallbackEnabled: boolean
+  lastNativeError: string | null
+}
+
 export interface InitialState {
   v1ErrorReporting?: boolean
   reportingAvailability: 'configured' | 'unconfigured' | 'do-not-track'
+  httpBackend: 'rust' | 'typescript'
+  httpFallback: boolean
   downloadSchedule?: DownloadSchedule
   homeDir: string
   downloadsDir: string
@@ -641,6 +723,8 @@ interface StartDownloadRequestBase {
 
 export interface StartHttpDownloadRequest extends StartDownloadRequestBase {
   kind: 'http'
+  /** Immutable user choice captured before the operation starts; absent on legacy requests = direct. */
+  proxySelection?: { mode: 'direct' } | { mode: 'proxy'; profileId: string }
   /** The link as it was given, when `url` is where it redirected to. A signed link it redirects
    * to (a CDN's, an S3 presigned one) can run out mid-download; this one is asked for a fresh
    * one then. Unset in downloads saved before it was kept. */

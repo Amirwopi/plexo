@@ -6,11 +6,16 @@ import { expect, test } from '@playwright/test'
 import {
   connectFrom,
   connectRoute,
-  deviceBindingSupported
+  deviceBindingSupported,
+  InterfaceBindingUnavailableError,
+  setBindingFactoryForTest
 } from '../src/main/network/deviceBinding'
 
 const host = '1.1.1.1'
 const port = 80
+
+// Binding factory injection changes module state for one test; serialize all cases in this file.
+test.describe.configure({ mode: 'serial' })
 
 test.describe('Windows adapter pinning', () => {
   test.skip(process.platform !== 'win32', 'Winsock only')
@@ -21,8 +26,7 @@ test.describe('Windows adapter pinning', () => {
     connectRoute({ device, family: 4, remoteAddress: host, localAddress: '0.0.0.0' }, port)
 
   test.beforeAll(async () => {
-    // A failed probe falls back to plain localAddress, which would make every test below
-    // meaningless, so it must pass here.
+    // The test requires the Winsock binder; a failed probe would invalidate its egress checks.
     expect(await deviceBindingSupported()).toBe(true)
 
     const interfaces = Object.entries(networkInterfaces())
@@ -88,4 +92,52 @@ test.describe('Windows adapter pinning', () => {
       socket.destroy()
     }
   })
+})
+
+test('an explicitly selected interface fails closed when binding is unavailable', async () => {
+  const restore = setBindingFactoryForTest(null)
+  try {
+    const socket = connectRoute(
+      {
+        device: 'Plexo unsupported binding test adapter',
+        family: 4,
+        remoteAddress: '198.51.100.10',
+        localAddress: '192.0.2.10'
+      },
+      443
+    )
+    const [error] = await once(socket, 'error')
+    expect(error).toBeInstanceOf(InterfaceBindingUnavailableError)
+    expect(error).toMatchObject({
+      code: 'ERR_INTERFACE_BINDING_UNAVAILABLE',
+      device: 'Plexo unsupported binding test adapter'
+    })
+  } finally {
+    restore()
+  }
+})
+
+test('Linux loopback binding cannot escape through the default route', async () => {
+  test.skip(process.platform !== 'linux', 'Linux only')
+  const supported = await deviceBindingSupported()
+  if (!supported) {
+    const socket = connectRoute(
+      {
+        device: 'lo',
+        family: 4,
+        remoteAddress: '198.51.100.10',
+        localAddress: '127.0.0.1'
+      },
+      443
+    )
+    const [error] = await once(socket, 'error')
+    expect(error).toBeInstanceOf(InterfaceBindingUnavailableError)
+    return
+  }
+  const socket = connectRoute(
+    { device: 'lo', family: 4, remoteAddress: '198.51.100.10', localAddress: '127.0.0.1' },
+    443
+  )
+  const [error] = await once(socket, 'error')
+  expect(['ENETUNREACH', 'EHOSTUNREACH']).toContain((error as NodeJS.ErrnoException).code)
 })

@@ -60,25 +60,4 @@ test.describe('links handed over by the OS', () => {
     await expect(linkField(plexo)).toHaveValue(MAGNET)
   })
 
-  test('macOS’s open-url and open-file fill in the link; anything else is ignored', async ({
-    plexo
-  }) => {
-    const emit = (event: 'open-url' | 'open-file', link: string): Promise<unknown> =>
-      plexo.evaluateMain(
-        ({ app }, [name, value]) => app.emit(name, { preventDefault: () => undefined }, value),
-        [event, link] as const
-      )
-
-    await emit('open-url', 'https://example.com/not-a-torrent')
-    await emit('open-file', '/no/such/file.torrent')
-    // Neither is taken: New download doesn't open for them.
-    await expect(linkField(plexo)).toBeHidden()
-
-    await emit('open-url', MAGNET)
-    await expect(linkField(plexo)).toHaveValue(MAGNET)
-
-    const path = await aTorrentFile()
-    await emit('open-file', path)
-    await expect(linkField(plexo)).toHaveValue(path)
-  })
 })

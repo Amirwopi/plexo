@@ -28,7 +28,7 @@ Only the latest release gets security fixes. Plexo updates itself, so most peopl
 
 In scope:
 
-- the Plexo app for macOS, Windows, and Linux, including its download, torrent, and update code
+- the Plexo app for Windows and Linux, including its download, torrent, and update code
 - the browser extension in `extension/`
 - the release workflows and build setup in this repository
 

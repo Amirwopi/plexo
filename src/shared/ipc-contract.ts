@@ -2,9 +2,12 @@ import type {
   AppSettings,
   DownloadUpdate,
   FinishedDownload,
+  HttpBackendDiagnostics,
   NetworkInterfaceInfo,
   PendingLink,
   ProbeResult,
+  ProxyProfileInput,
+  ProxyProfileSummary,
   StartDownloadRequest,
   TelegramAuthState,
   TelegramCredentials,
@@ -24,8 +27,13 @@ import type {
 export interface IpcContract {
   listInterfaces: { args: []; result: NetworkInterfaceInfo[] }
   deviceBindingSupported: { args: []; result: boolean }
+  httpDiagnostics: { args: []; result: HttpBackendDiagnostics }
   openNetworkSettings: { args: []; result: void }
   updateSettings: { args: [patch: AppSettings]; result: void }
+  listProxyProfiles: { args: []; result: ProxyProfileSummary[] }
+  saveProxyProfile: { args: [profile: ProxyProfileInput]; result: ProxyProfileSummary }
+  deleteProxyProfile: { args: [id: string]; result: void }
+  validateProxyProfile: { args: [profile: ProxyProfileInput]; result: { valid: true } }
   probeUrl: { args: [url: string]; result: ProbeResult }
   chooseDestinationFolder: { args: [defaultPath: string]; result: string | null }
   /** A .torrent or .nzb file to download from, picked in the OS's dialog. */

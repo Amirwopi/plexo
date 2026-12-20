@@ -16,40 +16,10 @@ interface WindowsAdapter {
   NdisPhysicalMedium: number
 }
 
-/**
- * macOS device names (en0, en1, ...) don't say what they are. `networksetup`
- * knows the human-readable "Hardware Port" for each device (Wi-Fi, iPhone USB,
- * Thunderbolt Bridge, ...), which is what lets us label a USB-tethered phone
- * as such instead of just "en6".
- */
-async function getMacHardwarePortNames(): Promise<Map<string, string>> {
-  const deviceToName = new Map<string, string>()
-  if (process.platform !== 'darwin') return deviceToName
-  try {
-    const { stdout } = await execFileAsync('networksetup', ['-listallhardwareports'], {
-      timeout: DISCOVERY_TIMEOUT_MS
-    })
-    // Each block is "Hardware Port: Wi-Fi", "Device: en0", "Ethernet Address: …", always in that
-    // order. Read by position, not by label: a Mac in another language translates the labels
-    // ("Matériel") as well as the names ("WLAN"), and matching English found nothing there.
-    for (const block of stdout.split(/\n\s*\n/)) {
-      const [port, device] = block
-        .split('\n')
-        .filter((line) => line.includes(':'))
-        .map((line) => line.slice(line.indexOf(':') + 1).trim())
-      // A BSD device name (en0, bridge0) is how a real block is told from the trailing VLAN list.
-      if (port && device && /^[a-z]+\d+$/.test(device)) deviceToName.set(device, port)
-    }
-  } catch {
-    // networksetup missing or failed — callers fall back to raw device names.
-  }
-  return deviceToName
-}
-
 /** Linux names a device by what it is, in systemd's predictable names (wlp2s0, enp3s0,
  * enp0s20f0u1, enx3a5b0c1d2e4f) or the older ones (wlan0, eth0, usb0): wl is Wi-Fi; a USB port in
  * the path (…u1), a MAC-based name (enx) or usb is a USB adapter, which a tethered phone is; en and
- * eth are Ethernet. There's no name lookup to read instead, as macOS and Windows have. */
+ * eth are Ethernet. */
 function classifyLinuxDevice(device: string): NetworkInterfaceKind {
   if (/^wl/.test(device)) return 'wifi'
   if (/^usb|^enx|^en\w*u\d/.test(device)) return 'usb'
@@ -112,7 +82,7 @@ export function ipv4Subnet(address: string, netmask: string): string | null {
  * takes a child process, while the addresses themselves are one cheap system call. */
 let labels: {
   devices: string
-  lookup: Promise<[Map<string, string>, Map<string, WindowsAdapter>, Map<string, LinuxAdapter>]>
+  lookup: Promise<[Map<string, WindowsAdapter>, Map<string, LinuxAdapter>]>
 } | null = null
 
 /**
@@ -127,10 +97,10 @@ export async function listActiveInterfaces(): Promise<NetworkInterfaceInfo[]> {
   if (labels?.devices !== devices) {
     labels = {
       devices,
-      lookup: Promise.all([getMacHardwarePortNames(), getWindowsAdapters(), getLinuxAdapters()])
+      lookup: Promise.all([getWindowsAdapters(), getLinuxAdapters()])
     }
   }
-  const [hardwarePorts, windowsAdapters, linuxAdapters] = await labels.lookup
+  const [windowsAdapters, linuxAdapters] = await labels.lookup
   const result: NetworkInterfaceInfo[] = []
 
   for (const [device, addresses] of Object.entries(all)) {
@@ -159,7 +129,6 @@ export async function listActiveInterfaces(): Promise<NetworkInterfaceInfo[]> {
       continue
     }
 
-    const hardwareName = hardwarePorts.get(device)
     const adapter = windowsAdapters.get(device)
     const linuxAdapter = linuxAdapters.get(device)
 
@@ -167,12 +136,12 @@ export async function listActiveInterfaces(): Promise<NetworkInterfaceInfo[]> {
       linuxAdapter?.kind ??
       (process.platform === 'linux'
         ? classifyLinuxDevice(device)
-        : classifyInterface(adapter?.InterfaceDescription ?? hardwareName ?? device))
+        : classifyInterface(adapter?.InterfaceDescription ?? device))
     // NDIS media: 1 = wireless LAN, 9 = native 802.11, 14 = Ethernet (802.3).
     if (adapter?.NdisPhysicalMedium === 1 || adapter?.NdisPhysicalMedium === 9) kind = 'wifi'
     else if (kind === 'other' && adapter?.NdisPhysicalMedium === 14) kind = 'ethernet'
 
-    const displayName = linuxAdapter?.displayName ?? hardwareName ?? device
+    const displayName = linuxAdapter?.displayName ?? adapter?.Name ?? device
 
     result.push({
       // A tethered phone keeps its saved name and color across replugs (see readUsbSerial).

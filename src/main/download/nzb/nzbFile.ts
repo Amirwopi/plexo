@@ -271,8 +271,7 @@ export function safeName(raw: string, fallback: string): string {
   return name
 }
 
-/** "Name (2).ext": a second file of the same name. Compared without case, as macOS and Windows
- * compare names. */
+/** "Name (2).ext": a second file of the same name, compared without case. */
 function uniqueNames(names: string[]): string[] {
   const taken = new Set<string>()
   // The number to try next for each name: the ones before it are taken, and stay taken. Starting

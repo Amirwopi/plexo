@@ -24,7 +24,6 @@ jobs:
             const FIELDS = {
               'Operating system': {
                 Windows: 'platform: windows',
-                macOS: 'platform: macos',
                 Linux: 'platform: linux'
               },
               'What were you downloading?': {

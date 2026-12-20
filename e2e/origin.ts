@@ -121,6 +121,7 @@ export class Origin {
   private sockets = new Set<Socket>()
   private connectionIds = new WeakMap<Socket, number>()
   private connections = 0
+  private peakConnections = 0
   /** When the shared limit next has room (see sharedBytesPerSecond). */
   private sharedBusyUntil = 0
   private server = createServer((req, res) => void this.handle(req, res))
@@ -133,6 +134,7 @@ export class Origin {
     this.server.on('connection', (socket) => {
       this.connectionIds.set(socket, ++this.connections)
       this.sockets.add(socket)
+      this.peakConnections = Math.max(this.peakConnections, this.sockets.size)
       socket.on('close', () => this.sockets.delete(socket))
     })
   }
@@ -158,6 +160,14 @@ export class Origin {
 
   get sha256(): string {
     return sha256(this.content)
+  }
+
+  get activeSockets(): number {
+    return this.sockets.size
+  }
+
+  get maxActiveSockets(): number {
+    return this.peakConnections
   }
 
   /** Decides each request's fault. Returning undefined means 'ok'. */

@@ -217,8 +217,7 @@ export function WelcomeDialog(): React.JSX.Element {
                 star or a small donation keeps me going. And I’d love to hear what you want next.
               </p>
               <p>
-                Thanks to everyone who tested, shared and contributed to Plexo, and to Dhananjay
-                Bhosale for signing the Mac app.
+                Thanks to everyone who tested, shared and contributed to Plexo.
               </p>
               <p>— Anmol</p>
             </div>

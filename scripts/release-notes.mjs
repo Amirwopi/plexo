@@ -46,7 +46,7 @@ if (arg === '--changelog') {
 const version = tag.slice(1)
 // RPM names use a dot before the architecture; other builds use a hyphen or underscore.
 const artifactName =
-  /^plexo[-_](.+)(?:[-_](?:setup|x64|x86_64|amd64|arm64)\.(?:tar\.gz|[^.]+)|\.(?:x86_64|aarch64)\.rpm)$/
+  /^plexo[-_](.+)(?:[-_](?:setup|x64|x86_64|amd64)\.(?:tar\.gz|[^.]+)|\.(?:x86_64)\.rpm)$/
 const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 const files = readdirSync(dist)
   .filter((name) => name.match(artifactName)?.[1] === version && downloads.describe(name))
@@ -59,22 +59,22 @@ const files = readdirSync(dist)
 
 if (files.length === 0) {
   console.error(
-    `No ${version} builds in dist/ — run the build:mac, build:win and build:linux scripts.`
+    `No ${version} builds in dist/ — run the Windows or Linux x64 build script.`
   )
   process.exit(1)
 }
 
 if (arg === '--files') {
-  // What the app's updater reads (src/main/updater.ts): each OS's latest*.yml (a GitHub-published
-  // build never writes an rc*.yml), the zips macOS installs from, and blockmaps, which let an
+  // What the app's updater reads (src/main/updater.ts): the Windows/Linux latest*.yml files and
+  // blockmaps, which let an
   // update download only what changed.
   // Named after the build they belong to, so read its version the same way (1.0.0 must not take
   // 1.0.0-rc.15's).
-  const buildOf = (name) => name.replace(/\.blockmap$/, '').replace(/-mac\.zip$/, '.zip')
+  const buildOf = (name) => name.replace(/\.blockmap$/, '')
   const updateFiles = readdirSync(dist).filter(
     (name) =>
-      /^latest(-[a-z0-9-]+)?\.yml$/.test(name) ||
-      ((name.endsWith('-mac.zip') || name.endsWith('.blockmap')) &&
+      /^(latest|latest-linux)\.yml$/.test(name) ||
+      (name.endsWith('.blockmap') &&
         buildOf(name).match(artifactName)?.[1] === version)
   )
   // Without them the release is invisible to every installed app.

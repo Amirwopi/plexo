@@ -14,10 +14,8 @@ export function useOpenedLinks(): void {
   }, [receiveLinks])
 }
 
-const isMac = window.plexo.platform === 'darwin'
-
 /** The ways into New download from anywhere in the window, as download managers have them:
- * pasting a link (outside a text field), ⌘N / Ctrl+N, and dropping a link, a .torrent or an
+ * pasting a link (outside a text field), Ctrl+N, and dropping a link, a .torrent or an
  * .nzb. */
 export function useNewDownloadShortcuts(): void {
   const openNewDownload = useAppStore((store) => store.openNewDownload)
@@ -34,7 +32,7 @@ export function useNewDownloadShortcuts(): void {
       if (link) openNewDownload(link)
     }
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key.toLowerCase() !== 'n' || !(isMac ? event.metaKey : event.ctrlKey)) return
+      if (event.key.toLowerCase() !== 'n' || !event.ctrlKey) return
       if (useAppStore.getState().newDownloadOpen) return
       event.preventDefault()
       openNewDownload()
@@ -71,7 +69,7 @@ export function useSettingsShortcuts(): void {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === ',' && (isMac ? event.metaKey : event.ctrlKey)) {
+      if (event.key === ',' && event.ctrlKey) {
         event.preventDefault()
         openSettings()
       }

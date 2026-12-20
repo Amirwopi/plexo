@@ -62,9 +62,8 @@ export function safeTorrentPaths(
 }
 
 /**
- * Refuses paths that would be saved as one file, compared without case: macOS and Windows treat
- * "A.txt" and "a.txt" as one file, and macOS treats an é composed or decomposed as one too. A file
- * can't also be a folder another file sits in.
+ * Refuses paths that would be saved as one file, compared without case and Unicode normalization.
+ * A file can't also be a folder another file sits in.
  */
 function refuseCollisions(paths: readonly string[][]): void {
   const keys = paths.map((segments) => key(segments.join('/')))
@@ -94,10 +93,10 @@ const key = (name: string): string => name.normalize('NFC').toLowerCase()
 function savedNames(paths: readonly string[][], platform: NodeJS.Platform): string[][] {
   const saved = paths.map(() => [] as string[])
   // What each file or folder is saved as, by the torrent's own path to it. Segments never hold a
-  // "/" (the separator on macOS and Linux; on Windows a path's are all "\").
+  // "/" (the separator on Linux; on Windows a path's are all "\").
   const renamed = new Map<string, string>()
   // The names in each folder so far, by its path as saved, compared as names are: "Foo" and "foo"
-  // are one folder on macOS and Windows.
+  // are treated as one folder on both supported operating systems.
   const used = new Map<string, Set<string>>()
   const depth = paths.reduce((deepest, segments) => Math.max(deepest, segments.length), 0)
   for (let level = 0; level < depth; level++) {

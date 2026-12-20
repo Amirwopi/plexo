@@ -38,6 +38,12 @@ import { deviceBindingSupported } from '../network/deviceBinding'
 import { pendingLink, pendingLinks, releaseLink } from '../openLinks'
 import { NetworkMonitor } from '../network/interfaces'
 import {
+  deleteProxyProfile,
+  listProxyProfiles,
+  saveProxyProfile,
+  validateProxyProfileInput
+} from '../proxyProfiles'
+import {
   canSealPasswords,
   carryOverNetworkPreferences,
   loadSettings,
@@ -55,8 +61,6 @@ import {
 async function openNetworkSettings(): Promise<void> {
   if (process.platform === 'win32') {
     await shell.openExternal('ms-settings:network-status')
-  } else if (process.platform === 'darwin') {
-    await shell.openExternal('x-apple.systempreferences:com.apple.preference.network')
   } else if (process.platform === 'linux') {
     try {
       const { exec } = await import('node:child_process')
@@ -79,6 +83,15 @@ function handle<K extends keyof IpcContract>(
 ): void {
   ipcMain.handle(IpcChannels[channel], async (event, ...args: IpcContract[K]['args']) => {
     try {
+      const frame = event.senderFrame
+      const expected = new URL(event.sender.getURL())
+      if (
+        !frame ||
+        frame !== event.sender.mainFrame ||
+        new URL(frame.url).origin !== expected.origin
+      ) {
+        throw new Error('Untrusted IPC sender.')
+      }
       return await listener(event, ...args)
     } catch (error) {
       reportFailure(channel, error)
@@ -139,6 +152,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
   // Started now so it has settled before the first download needs it.
   const bindingSupport = deviceBindingSupported()
   handle('deviceBindingSupported', async () => bindingSupport)
+  handle('httpDiagnostics', () => manager.httpDiagnostics())
 
   // The app only ever assigns 'light'/'dark' to nativeTheme.themeSource (main/index.ts's startup
   // call to loadThemeSource() never resolves to 'system') — narrow Electron's wider type here
@@ -147,6 +161,11 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
     nativeTheme.themeSource === 'dark' ? 'dark' : 'light'
 
   let privacyRevision = 0
+  handle('listProxyProfiles', async () => listProxyProfiles())
+  handle('saveProxyProfile', async (_event, profile) => saveProxyProfile(profile))
+  handle('deleteProxyProfile', async (_event, id) => deleteProxyProfile(id))
+  handle('validateProxyProfile', async (_event, profile) => validateProxyProfileInput(profile))
+
   handle('updateSettings', async (_event, patch) => {
     // The one setting main also applies — before saving, so a failed write still switches the
     // window to the theme the toggle now shows.
@@ -184,6 +203,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
       event.returnValue = {
         v1ErrorReporting: settings.v1ErrorReporting,
         reportingAvailability: reportingAvailability(),
+        httpBackend: settings.httpBackend ?? 'typescript',
+        httpFallback: settings.httpFallback ?? true,
         downloadSchedule: settings.downloadSchedule,
         homeDir: getHomeDir(),
         downloadsDir: getDefaultDownloadsDir(),
@@ -204,6 +225,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
       // No getPath() here — it may be what threw. An empty destination just keeps Start disabled.
       event.returnValue = {
         reportingAvailability: 'unconfigured',
+        httpBackend: 'typescript',
+        httpFallback: true,
         homeDir: '',
         downloadsDir: '',
         themeSource: currentThemeSource(),

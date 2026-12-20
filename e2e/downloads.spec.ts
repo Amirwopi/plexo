@@ -9,8 +9,8 @@ import { electronArgs } from './fixtures'
 // docs/index.html in a hidden window as a visitor with a given browser would see it.
 
 interface Asset {
-  os: 'mac' | 'win' | 'linux'
-  arch: 'arm64' | 'x64' | 'any'
+  os: 'win' | 'linux'
+  arch: 'x64' | 'any'
   kind: string
   title: string
   detail: string
@@ -28,7 +28,7 @@ interface Model {
 }
 interface Env {
   os: string
-  arch: 'arm64' | 'x64' | null
+  arch: 'x64' | null
 }
 const D = createRequire(__filename)('../docs/downloads.js').PlexoDownloads as {
   describe: (name: string) => Omit<Asset, 'file' | 'url' | 'recommended'> | null
@@ -42,21 +42,17 @@ const D = createRequire(__filename)('../docs/downloads.js').PlexoDownloads as {
 
 // A subset of the 1.0.0 installers, plus files that must never be offered.
 const SHIPPED = [
-  'plexo-1.0.0-arm64.AppImage',
-  'plexo-1.0.0-arm64.dmg',
   'plexo-1.0.0-setup.exe',
-  'plexo-1.0.0-x64.dmg',
   'plexo-1.0.0-x86_64.AppImage',
   'plexo_1.0.0_amd64.deb',
-  'plexo_1.0.0_arm64.deb'
+  'plexo-1.0.0-x86_64.rpm',
+  'plexo-1.0.0-x64.tar.gz'
 ]
 const NOISE = [
   'latest.yml',
-  'latest-mac.yml',
-  'plexo-1.0.0-arm64.dmg.blockmap',
   'plexo-1.0.0-setup.exe.blockmap',
   'plexo_1.0.0_amd64.snap',
-  'Plexo-1.0.0-rc.4-arm64-mac.zip'
+  'plexo-unknown-package.bin'
 ]
 const BASE = 'https://github.com/anmolkapil/plexo/releases/download/v1.0.0/'
 const RELEASE_NOTES = 'https://github.com/anmolkapil/plexo/releases/tag/v1.0.0'
@@ -71,27 +67,11 @@ const release = (names: string[] = [...SHIPPED, ...NOISE]): unknown => ({
   }))
 })
 
-// Browsers as they really introduce themselves. Note that Chrome on an Apple silicon Mac still
-// says "Intel" in its user agent — only its client hints tell the truth.
+// Representative Windows, Linux and mobile browser user agents.
 const BROWSERS = {
-  chromeMac: {
-    userAgent:
-      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
-    platform: 'MacIntel'
-  },
-  safariMac: {
-    userAgent:
-      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
-    platform: 'MacIntel'
-  },
   firefoxLinux: {
     userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0',
     platform: 'Linux x86_64'
-  },
-  chromeLinuxArm: {
-    userAgent:
-      'Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
-    platform: 'Linux aarch64'
   },
   chromeWindows: {
     userAgent:
@@ -100,14 +80,8 @@ const BROWSERS = {
   },
   iphone: {
     userAgent:
-      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
     platform: 'iPhone'
-  },
-  ipadDesktopMode: {
-    userAgent:
-      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
-    platform: 'MacIntel',
-    maxTouchPoints: 5
   },
   android: {
     userAgent:
@@ -123,13 +97,11 @@ const BROWSERS = {
 
 test.describe('what each file is', () => {
   const expected: Record<string, [string, string, string]> = {
-    'plexo-1.0.0-arm64.dmg': ['mac', 'arm64', 'Apple silicon'],
-    'plexo-1.0.0-x64.dmg': ['mac', 'x64', 'Intel'],
-    'plexo-1.0.0-setup.exe': ['win', 'any', 'Windows 10 and 11'],
+    'plexo-1.0.0-setup.exe': ['win', 'any', 'Windows 10 and 11 · x64'],
     'plexo-1.0.0-x86_64.AppImage': ['linux', 'x64', 'AppImage · x86_64'],
-    'plexo-1.0.0-arm64.AppImage': ['linux', 'arm64', 'AppImage · ARM64'],
     'plexo_1.0.0_amd64.deb': ['linux', 'x64', 'Debian / Ubuntu · x86_64'],
-    'plexo_1.0.0_arm64.deb': ['linux', 'arm64', 'Debian / Ubuntu · ARM64']
+    'plexo-1.0.0-x86_64.rpm': ['linux', 'x64', 'Fedora / RHEL · x86_64'],
+    'plexo-1.0.0-x64.tar.gz': ['linux', 'x64', 'Archive · x86_64']
   }
 
   for (const [file, [os, arch, title]] of Object.entries(expected)) {
@@ -142,47 +114,27 @@ test.describe('what each file is', () => {
     for (const name of NOISE) expect(D.describe(name), name).toBeNull()
   })
 
-  test('a Windows installer with an architecture in its name is described as that one', () => {
+  test('a Windows ARM installer is not listed as a supported build', () => {
     expect(D.describe('plexo-2.0.0-x64-setup.exe')).toMatchObject({
       arch: 'x64',
-      title: 'Windows · x64'
+      title: 'Windows 10 and 11 · x64'
     })
-    expect(D.describe('plexo-2.0.0-arm64-setup.exe')).toMatchObject({ arch: 'arm64' })
+    expect(D.describe('plexo-2.0.0-arm64-setup.exe')).toBeNull()
   })
 })
 
 test.describe('which browser is on which system', () => {
   const nav = (b: { userAgent: string; platform: string; maxTouchPoints?: number }): typeof b => b
 
-  test('a Mac stays undecided unless the browser says what chip it has', () => {
-    expect(D.detectEnvironment(nav(BROWSERS.safariMac))).toEqual({ os: 'mac', arch: null })
-    expect(D.detectEnvironment(nav(BROWSERS.chromeMac), null)).toEqual({ os: 'mac', arch: null })
-    expect(D.detectEnvironment(nav(BROWSERS.chromeMac), { architecture: 'arm' })).toEqual({
-      os: 'mac',
-      arch: 'arm64'
-    })
-    expect(D.detectEnvironment(nav(BROWSERS.chromeMac), { architecture: 'x86' })).toEqual({
-      os: 'mac',
-      arch: 'x64'
-    })
-  })
-
-  test('Linux says its architecture in the platform string', () => {
+  test('Linux x64 is detected and other architectures are unsupported', () => {
     expect(D.detectEnvironment(nav(BROWSERS.firefoxLinux))).toEqual({ os: 'linux', arch: 'x64' })
-    expect(D.detectEnvironment(nav(BROWSERS.chromeLinuxArm))).toEqual({
-      os: 'linux',
-      arch: 'arm64'
-    })
+    expect(D.detectEnvironment({ userAgent: 'Linux aarch64', platform: 'Linux arm64' })).toEqual({ os: 'linux', arch: null })
   })
 
   test('Windows, phones, tablets and Chromebooks', () => {
     expect(D.detectEnvironment(nav(BROWSERS.chromeWindows)).os).toBe('win')
     expect(D.detectEnvironment(nav(BROWSERS.iphone))).toEqual({ os: 'mobile', arch: 'arm64' })
     expect(D.detectEnvironment(nav(BROWSERS.android))).toEqual({ os: 'mobile', arch: 'arm64' }) // not Linux
-    expect(D.detectEnvironment(nav(BROWSERS.ipadDesktopMode))).toEqual({
-      os: 'mobile',
-      arch: 'arm64'
-    }) // not a Mac
     expect(D.detectEnvironment(nav(BROWSERS.chromeOs)).os).toBe('other') // not Linux
   })
 })
@@ -192,35 +144,16 @@ test.describe('which download is offered', () => {
 
   test('the right build for every system we can identify', () => {
     expect(offered({ os: 'win', arch: null })).toBe('plexo-1.0.0-setup.exe')
-    expect(offered({ os: 'mac', arch: 'arm64' })).toBe('plexo-1.0.0-arm64.dmg')
-    expect(offered({ os: 'mac', arch: 'x64' })).toBe('plexo-1.0.0-x64.dmg')
     expect(offered({ os: 'linux', arch: 'x64' })).toBe('plexo-1.0.0-x86_64.AppImage')
-    expect(offered({ os: 'linux', arch: 'arm64' })).toBe('plexo-1.0.0-arm64.AppImage')
-  })
-
-  test('an undecided Mac gets Apple silicon, with the Intel build one click away and a hint', () => {
-    const model = D.build(release(), { os: 'mac', arch: null })
-    expect(model.primary?.asset.arch).toBe('arm64')
-    expect(model.alternates.map((a) => a.asset.file)).toEqual(['plexo-1.0.0-x64.dmg'])
-    expect(model.hint).toMatch(/About This Mac/)
   })
 
   test('a build for a detected chip is never swapped for the other one', () => {
-    for (const arch of ['arm64', 'x64'] as const) {
-      for (const os of ['mac', 'linux'] as const) {
-        expect(D.build(release(), { os, arch }).primary?.asset.arch).toBe(arch)
-      }
-    }
+    expect(D.build(release(), { os: 'linux', arch: 'x64' }).primary?.asset.arch).toBe('x64')
   })
 
   test('Linux offers the .deb beside the AppImage, of the same architecture', () => {
-    const arm = D.build(release(), { os: 'linux', arch: 'arm64' })
-    expect(arm.alternates.map((a) => a.asset.file)).toEqual(['plexo_1.0.0_arm64.deb'])
     const unknown = D.build(release(), { os: 'linux', arch: null })
-    expect(unknown.alternates.map((a) => a.asset.file)).toEqual([
-      'plexo_1.0.0_amd64.deb',
-      'plexo-1.0.0-arm64.AppImage'
-    ])
+    expect(unknown.alternates.map((a) => a.asset.file)).toEqual(['plexo_1.0.0_amd64.deb'])
   })
 
   test('phones and other systems get no download button, and every file is still listed', () => {
@@ -233,26 +166,23 @@ test.describe('which download is offered', () => {
   test('a release missing a platform leaves it out, and a Windows-only visitor still gets the installer', () => {
     const windowsOnly = release(['plexo-1.0.0-setup.exe'])
     expect(D.build(windowsOnly, { os: 'win', arch: null }).primary?.asset.os).toBe('win')
-    expect(D.build(windowsOnly, { os: 'mac', arch: null }).primary).toBeNull()
-    expect(D.build(windowsOnly, { os: 'mac', arch: null }).groups.map((g) => g.os)).toEqual(['win'])
     expect(D.build({ assets: [] }, { os: 'win', arch: null }).empty).toBe(true)
   })
 
   test('grouped by OS, in a fixed order, one row recommended unless the CPU is a guess', () => {
     const model = D.build(release(), { os: 'linux', arch: 'x64' })
     expect(model.groups.map((g) => `${g.label}:${g.rows.length}`)).toEqual([
-      'macOS:2',
       'Windows:1',
       'Linux:4'
     ])
-    expect(model.groups[2].rows.map((r) => r.file)).toEqual([
+    expect(model.groups[1].rows.map((r) => r.file)).toEqual([
       'plexo-1.0.0-x86_64.AppImage',
       'plexo_1.0.0_amd64.deb',
-      'plexo-1.0.0-arm64.AppImage',
-      'plexo_1.0.0_arm64.deb'
+      'plexo-1.0.0-x86_64.rpm',
+      'plexo-1.0.0-x64.tar.gz'
     ])
     expect(model.groups.flatMap((g) => g.rows).filter((r) => r.recommended)).toHaveLength(1)
-    const guessed = D.build(release(), { os: 'mac', arch: null })
+    const guessed = D.build(release(), { os: 'linux', arch: null })
     expect(guessed.groups.flatMap((g) => g.rows).filter((r) => r.recommended)).toHaveLength(0)
     for (const group of model.groups) expect(group.notes.length).toBeGreaterThan(0)
   })
@@ -266,7 +196,6 @@ test.describe('which download is offered', () => {
     const text = D.markdown(files, 'https://getplexo.app/')
     for (const name of SHIPPED) expect(text.split(BASE + name + ')')).toHaveLength(2)
     for (const name of NOISE) expect(text).not.toContain(name)
-    expect(text).toContain('[Apple silicon]')
     expect(text).toContain('https://getplexo.app/#downloads')
     expect(text).not.toContain('notarized')
   })
@@ -292,7 +221,7 @@ async function openPage(
   })
   const page = await app.firstWindow()
   await page.waitForFunction(
-    () => !document.querySelector('#release-meta')?.textContent?.trim().startsWith('Loading')
+    () => document.querySelector('#release-meta')?.classList.contains('is-loaded')
   )
   return { page, close: () => app.close() }
 }
@@ -313,9 +242,8 @@ test.describe('the download page', () => {
         'aria-selected',
         'true'
       )
-      await expect(page.locator('#primary-btn')).toHaveAttribute('href', BASE + SHIPPED[2])
+      await expect(page.locator('#primary-btn')).toHaveAttribute('href', BASE + SHIPPED[0])
       for (const [os, count] of [
-        ['macOS', 2],
         ['Windows', 1],
         ['Linux', 4]
       ] as const) {
@@ -329,48 +257,12 @@ test.describe('the download page', () => {
         for (const href of hrefs) expect(SHIPPED).toContain(href.split('/').pop())
         await expect(panel).toContainText(/Download/)
       }
-      await expect(page.locator('#panel-mac h3')).toHaveText(['Apple silicon', 'Intel'])
       await expect(page.locator('#panel-linux h3')).toHaveText([
-        'Intel / AMD',
-        'Intel / AMD',
-        'ARM64',
-        'ARM64'
+        'x64',
+        'x64',
+        'x64',
+        'x64'
       ])
-    } finally {
-      await close()
-    }
-  })
-
-  test('uncertain Mac architecture exposes both direct downloads without guessing', async () => {
-    const { page, close } = await openPage(BROWSERS.safariMac)
-    try {
-      await expect(page.locator('#primary-btn')).toHaveAttribute('href', '#downloads')
-      await expect(page.locator('#hero-download-info')).toContainText('can’t identify')
-      await expect(page.locator('#hero-alternates a')).toHaveCount(2)
-      await expect(page.locator('#hero-alternates a').first()).toHaveAttribute(
-        'href',
-        BASE + SHIPPED[1]
-      )
-      await expect(page.locator('#hero-alternates a').last()).toHaveAttribute(
-        'href',
-        BASE + SHIPPED[3]
-      )
-      await page.getByRole('link', { name: 'All downloads' }).click()
-      await expect(page).toHaveURL(/#downloads$/)
-      await expect(page.getByRole('tabpanel', { name: 'macOS' })).toBeVisible()
-    } finally {
-      await close()
-    }
-  })
-
-  test('detected architecture downloads the matching build directly', async () => {
-    const { page, close } = await openPage(BROWSERS.chromeMac, { architecture: 'x86' })
-    try {
-      await expect(page.locator('#primary-btn')).toHaveAttribute('href', BASE + SHIPPED[3])
-      await expect(page.locator('#hero-download-info')).toHaveText(
-        'Intel · Disk image (.dmg) · 93.0 MB · v1.0.0'
-      )
-      await expect(page.locator('#hero-alternates a')).toHaveCount(0)
     } finally {
       await close()
     }
@@ -380,9 +272,7 @@ test.describe('the download page', () => {
     const { page, close } = await openPage(BROWSERS.iphone)
     try {
       await expect(page.locator('#primary-btn')).toHaveAttribute('href', '#downloads')
-      await expect(page.locator('#hero-download-info')).toHaveText(
-        'Apple silicon · Disk image (.dmg) · 91.0 MB · v1.0.0'
-      )
+      await expect(page.locator('#hero-download-info')).toContainText('x64 · Installer (.exe)')
     } finally {
       await close()
     }
@@ -391,9 +281,6 @@ test.describe('the download page', () => {
   test('each OS retains its installation guidance', async () => {
     const { page, close } = await openPage(BROWSERS.chromeWindows)
     try {
-      await page.getByRole('tab', { name: 'macOS' }).click()
-      const mac = page.getByRole('tabpanel', { name: 'macOS' })
-      await expect(mac.locator('.install-help')).toHaveCount(0)
       await page.getByRole('tab', { name: 'Windows' }).click()
       await page.getByRole('tabpanel', { name: 'Windows' }).locator('summary').click()
       await expect(page.getByRole('tabpanel', { name: 'Windows' })).toContainText('Run anyway')
@@ -401,7 +288,7 @@ test.describe('the download page', () => {
       const linux = page.getByRole('tabpanel', { name: 'Linux' })
       await linux.locator('summary').click()
       await expect(linux).toContainText('libfuse2t64')
-      await expect(linux).toContainText('kernel 5.7')
+      await expect(linux).toContainText('A rejected bind is reported')
       const sectionGuide = await linux.locator('.install-guide-body').textContent()
       await page.evaluate(() => {
         document.addEventListener('click', (event) => event.preventDefault(), { once: true })
@@ -423,7 +310,7 @@ test.describe('the download page', () => {
 
   test('release content and URLs cannot inject executable markup', async () => {
     const hostile = release([
-      'plexo-<img src=x onerror=document.title=1>-x64.dmg',
+      'plexo-<img src=x onerror=document.title=1>-x64.bin',
       'plexo-1.0.0-setup.exe'
     ]) as { tag_name: string; assets: { browser_download_url: string }[] }
     hostile.tag_name = '<img src=x onerror=document.title=1>'
@@ -448,7 +335,6 @@ test.describe('the download page', () => {
         'href',
         'https://github.com/anmolkapil/plexo/releases/latest'
       )
-      await expect(page.locator('#panel-mac .install-help')).toHaveCount(0)
       for (const os of ['Windows', 'Linux']) {
         await page.getByRole('tab', { name: os }).click()
         const panel = page.getByRole('tabpanel', { name: os })
@@ -461,7 +347,7 @@ test.describe('the download page', () => {
   })
 
   test('copy confirmation keeps its width and resets after the most recent click', async () => {
-    const { page, close } = await openPage(BROWSERS.chromeMac)
+    const { page, close } = await openPage(BROWSERS.chromeWindows)
     try {
       await page.evaluate(() => {
         Object.defineProperty(navigator, 'clipboard', {
@@ -472,7 +358,6 @@ test.describe('the download page', () => {
           }
         })
       })
-      // The visitor is on a Mac, so the Linux panel starts hidden behind its tab.
       await page.getByRole('tab', { name: 'Linux' }).click()
       await page.locator('#panel-linux summary').click()
       const button = page.locator('#panel-linux .copy-command').first()
@@ -498,9 +383,8 @@ test.describe('the download page', () => {
   })
 
   test('failed or unavailable clipboard access offers manual copying', async () => {
-    const { page, close } = await openPage(BROWSERS.chromeMac)
+    const { page, close } = await openPage(BROWSERS.chromeWindows)
     try {
-      // The visitor is on a Mac, so the Linux panel starts hidden behind its tab.
       await page.getByRole('tab', { name: 'Linux' }).click()
       await page.locator('#panel-linux summary').click()
       for (const unavailable of [false, true]) {
@@ -537,7 +421,7 @@ test.describe('the download page', () => {
       await expect(page.getByRole('tab', { name: 'Linux' })).toBeFocused()
       await expect(page.getByRole('tabpanel', { name: 'Linux' })).toBeVisible()
       await page.getByRole('tab', { name: 'Linux' }).press('Home')
-      await expect(page.getByRole('tab', { name: 'macOS' })).toBeFocused()
+      await expect(page.getByRole('tab', { name: 'Windows' })).toBeFocused()
     } finally {
       await close()
     }
@@ -569,7 +453,7 @@ test.describe('the download page', () => {
     const { page, close } = await openPage(BROWSERS.chromeWindows)
     try {
       await page.setViewportSize({ width: 390, height: 844 })
-      await page.getByRole('tab', { name: 'macOS' }).click()
+      await page.getByRole('tab', { name: 'Windows' }).click()
       await expect(page.locator('.demo-flow-graphic')).toBeVisible()
       await expect(page.locator('.demo-chart')).toBeVisible()
       const flowBounds = await page.locator('.demo-flow-graphic').boundingBox()
@@ -577,8 +461,7 @@ test.describe('the download page', () => {
       const chartBounds = await page.locator('.demo-chart').boundingBox()
       expect(flowBounds?.x).toBeLessThan(totalBounds?.x ?? 0)
       expect(totalBounds?.x).toBeLessThan(chartBounds?.x ?? 0)
-      // Classic scrollbars consume viewport width on Linux and Windows. The demo must fill
-      // the space actually available inside the hero, rather than a macOS-specific width.
+      // The demo must fill the space actually available inside the hero.
       await expect
         .poll(async () => {
           const frame = await page.locator('.demo-frame').boundingBox()
@@ -609,8 +492,8 @@ test.describe('the download page', () => {
         expect(content.height).toBeGreaterThanOrEqual(44)
         await expect(tab).toBeEnabled()
       }
-      await expect(page.locator('#panel-mac .asset-link')).toHaveCount(2)
-      for (const card of await page.locator('#panel-mac .architecture-card').all()) {
+      await expect(page.locator('#panel-win .asset-link')).toHaveCount(1)
+      for (const card of await page.locator('#panel-win .architecture-card').all()) {
         const bounds = await card.boundingBox()
         expect(bounds?.x).toBeGreaterThanOrEqual(0)
         expect((bounds?.x ?? 0) + (bounds?.width ?? 0)).toBeLessThanOrEqual(390)
@@ -626,7 +509,7 @@ test.describe('the download page', () => {
         .first()
         .evaluate((grid) => getComputedStyle(grid).gridTemplateColumns.split(' ').length)
       expect(columns).toBe(2)
-      for (const card of await page.locator('#panel-mac .architecture-card').all()) {
+      for (const card of await page.locator('#panel-win .architecture-card').all()) {
         const bounds = await card.boundingBox()
         expect((bounds?.x ?? 0) + (bounds?.width ?? 0)).toBeLessThanOrEqual(768)
       }

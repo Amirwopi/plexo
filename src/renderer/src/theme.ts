@@ -175,4 +175,4 @@ export function resolveNetworkVisual(
 }
 
 /** In px. Drawn inside the window, so popups have to keep clear of it themselves. */
-export const TITLE_BAR_HEIGHT = window.plexo.platform === 'darwin' ? 32 : 44
+export const TITLE_BAR_HEIGHT = 44

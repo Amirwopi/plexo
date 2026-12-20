@@ -86,7 +86,7 @@ const test = base.extend<{ sink: Sink; app: PlexoApp }>({
 
 async function privacy(app: PlexoApp): Promise<Locator> {
   await expect(app.page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible()
-  await app.page.keyboard.press(process.platform === 'darwin' ? 'Meta+,' : 'Control+,')
+  await app.page.keyboard.press('Control+,')
   const settings = app.page.getByRole('dialog', { name: 'Settings' })
   await settings.getByRole('button', { name: 'Privacy' }).click()
   return settings.getByRole('switch', { name: 'Send crash reports' })

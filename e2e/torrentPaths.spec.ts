@@ -30,7 +30,7 @@ const torrentFiles = fc.array(
 )
 
 test.describe('torrent paths', () => {
-  for (const platform of ['darwin', 'linux', 'win32'] as const) {
+  for (const platform of ['linux', 'win32'] as const) {
     test(`on ${platform}, a path either stays inside the folder, saveable, or the torrent is refused`, () => {
       const path = platform === 'win32' ? win32 : posix
       const base = path.resolve(path.sep, 'staging')
@@ -69,7 +69,7 @@ test.describe('torrent paths', () => {
       { path: 'Album/01 - Intro.flac', length: 10 },
       { path: 'Album/Art/cover.jpg', length: 5 }
     ]
-    expect(safeTorrentPaths(files, 'darwin')).toEqual(files)
+    expect(safeTorrentPaths(files, 'linux')).toEqual(files)
     expect(safeTorrentPaths(files, 'win32').map((file) => file.path)).toEqual([
       'Album\\01 - Intro.flac',
       'Album\\Art\\cover.jpg'
@@ -77,7 +77,7 @@ test.describe('torrent paths', () => {
   })
 
   test('what climbs out of the folder or collides is refused', () => {
-    for (const platform of ['darwin', 'linux', 'win32'] as const) {
+    for (const platform of ['linux', 'win32'] as const) {
       const refused = (paths: string[]): void => {
         const files = paths.map((path) => ({ path, length: 1 }))
         expect(() => safeTorrentPaths(files, platform)).toThrow(UnsafeTorrentError)
@@ -85,14 +85,14 @@ test.describe('torrent paths', () => {
       refused(['../evil'])
       refused(['Name/../../evil'])
       refused(['Name/A.txt', 'Name/a.txt'])
-      // é composed and decomposed: macOS saves both under one name.
+      // é composed and decomposed: downloads are normalized to prevent collisions on common filesystems.
       refused(['Name/caf\u00e9.txt', 'Name/cafe\u0301.txt'])
       refused(['Caf\u00e9/a.txt', 'Cafe\u0301/a.txt'])
       refused(['Name/x', 'Name/x/y'])
       refused([])
     }
     // Names that only start with dots are names.
-    expect(safeTorrentPaths([{ path: '..notes.txt', length: 1 }], 'darwin')).toEqual([
+    expect(safeTorrentPaths([{ path: '..notes.txt', length: 1 }], 'linux')).toEqual([
       { path: '..notes.txt', length: 1 }
     ])
   })
@@ -165,8 +165,7 @@ test.describe('torrent paths', () => {
       'Name/a_ (2)/2',
       'Name/a_/3'
     ])
-    // Folders that differ only in case or in how an é is written are one folder on macOS and
-    // Windows: a name renamed in one meets the names in the other.
+    // Folders differing only in case or Unicode normalization are treated as colliding.
     expect(saved(['Name/Foo/x.', 'Name/foo/x'])).toEqual(['Name/Foo/x (2)', 'Name/foo/x'])
     expect(saved(['Name/Foo/x.', 'Name/foo/x/y'])).toEqual(['Name/Foo/x (2)', 'Name/foo/x/y'])
     expect(saved(['Name/Caf\u00e9/x.', 'Name/Cafe\u0301/x'])).toEqual([
@@ -196,7 +195,7 @@ test.describe('torrent paths', () => {
       'Name | Ao/COM\u00b9.txt',
       'Name | Ao/a:b/notes. '
     ]
-    for (const platform of ['darwin', 'linux'] as const) {
+    for (const platform of ['linux'] as const) {
       expect(saved(torrent, platform)).toEqual([
         'Name | Ao/Season 1. /01  Episode.mkv',
         'Name | Ao/x./a',
@@ -209,7 +208,7 @@ test.describe('torrent paths', () => {
   })
 
   test('a name too long for any file system is shortened, its extension kept', () => {
-    for (const platform of ['darwin', 'linux', 'win32'] as const) {
+    for (const platform of ['linux', 'win32'] as const) {
       const long = 'a'.repeat(300)
       const [file, folder, accented, twin] = saved(
         [
@@ -236,7 +235,7 @@ test.describe('torrent paths', () => {
       'filename-reserved-regex' as string
     )) as { default: () => RegExp }
     expect(STRIPPED_FROM_NAMES.source).toBe(filenameReservedRegex().source)
-    expect(safeTorrentPaths([{ path: 'Name/a:b?.txt', length: 1 }], 'darwin')).toEqual([
+    expect(safeTorrentPaths([{ path: 'Name/a:b?.txt', length: 1 }], 'linux')).toEqual([
       { path: 'Name/ab.txt', length: 1 }
     ])
   })

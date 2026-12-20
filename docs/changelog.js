@@ -85,7 +85,7 @@
         {
           kind: 'new',
           title: 'Automatic updates',
-          text: 'New versions download in the background and install when you restart. The update button in the bottom bar shows how far along it is. Turn automatic updates off there, or in the Plexo menu on a Mac.'
+          text: 'New versions download in the background and install when you restart. The update button in the bottom bar shows how far along it is. Turn automatic updates off in Settings.'
         },
         {
           kind: 'new',

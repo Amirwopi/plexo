@@ -12,7 +12,6 @@ import { renameWithRetry } from '../../jsonFile'
  * in the download's folder. */
 function toolDirs(): string[] {
   const path = (process.env['PATH'] ?? '').split(delimiter).filter((dir) => isAbsolute(dir))
-  if (process.platform === 'darwin') return [...path, '/opt/homebrew/bin', '/usr/local/bin']
   if (process.platform !== 'win32') return path
   const programs = [process.env['ProgramFiles'], process.env['ProgramFiles(x86)']]
   return [

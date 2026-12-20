@@ -304,7 +304,7 @@ test('search and filter interaction with selection: no crash on empty query filt
   await expect(page.getByText('beta-video.bin')).toHaveCount(0)
 
   // 3. Press Cmd+A / Ctrl+A: selects only the matching row (alpha-doc.bin)
-  const modifier = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const modifier = 'Control'
   // In the search box it selects the text instead, and no row.
   await page.keyboard.press(`${modifier}+a`)
   expect(
@@ -349,7 +349,7 @@ test('Cmd/Ctrl+A selects the list while a menu that was just closed is still fad
   await page.getByRole('menuitemradio', { name: 'Finished' }).click()
   await expect(page.locator('[role="menu"][data-closed]')).toHaveCount(1)
 
-  await page.keyboard.press(`${process.platform === 'darwin' ? 'Meta' : 'Control'}+a`)
+  await page.keyboard.press('Control+a')
   await expect(page.getByRole('checkbox', { name: 'Select alpha-doc.bin' })).toBeChecked()
 })
 

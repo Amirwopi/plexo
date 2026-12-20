@@ -4,8 +4,8 @@ import { networkInterfaces } from 'node:os'
 import type { NetworkRoute } from './routes'
 
 // On Linux and Windows, localAddress selects the source IP but not necessarily the outgoing
-// interface. Pin the socket before handing it to Node: SO_BINDTODEVICE on Linux (unprivileged
-// since 5.7), IP[V6]_UNICAST_IF on Windows. macOS already routes by source address.
+// interface. Pin the socket before handing it to Node: SO_BINDTODEVICE on Linux,
+// IP[V6]_UNICAST_IF on Windows.
 
 const AF_INET = 2
 const AF_INET6 = 10
@@ -29,9 +29,28 @@ interface Libc {
 }
 
 type OpenSocket = (device: string, family: 4 | 6) => Socket
-/** Set once the support check below passes; until then everything falls back to localAddress. */
+/** Set only after the platform-specific binding probe passes. */
 let openSocket: OpenSocket | null = null
 let support: Promise<boolean> | null = null
+
+/** Stable error surfaced when a selected adapter cannot be bound. */
+export class InterfaceBindingUnavailableError extends Error {
+  readonly code = 'ERR_INTERFACE_BINDING_UNAVAILABLE'
+
+  constructor(readonly device: string) {
+    super(`Interface binding is unavailable for selected adapter ${device}`)
+    this.name = 'InterfaceBindingUnavailableError'
+  }
+}
+
+/** Test seam for the fail-closed branch; restores the current factory after the assertion. */
+export function setBindingFactoryForTest(factory: OpenSocket | null): () => void {
+  const previous = openSocket
+  openSocket = factory
+  return () => {
+    openSocket = previous
+  }
+}
 
 function openOnDevice(lib: Libc, device: string, family: 4 | 6): number {
   const fd = lib.socket(family === 6 ? AF_INET6 : AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)
@@ -121,7 +140,8 @@ export function deviceBindingSupported(): Promise<boolean> {
         openSocket = candidate
         return true
       }
-      if (process.platform !== 'linux') return true
+      // Only a successful platform binding implementation enables selected-interface sockets.
+      if (process.platform !== 'linux') return false
       const { default: koffi } = await import('koffi')
       const lib = koffi.load('libc.so.6')
       const candidate: Libc = {
@@ -130,7 +150,8 @@ export function deviceBindingSupported(): Promise<boolean> {
         close: lib.func('int close(int)'),
         errno: () => koffi.errno()
       }
-      // Loopback always exists, so this only fails when the kernel refuses (EPERM before 5.7).
+      // This verifies the kernel accepts the option, not that every device or namespace allows
+      // it. The actual selected-device setsockopt still fails closed if policy rejects it.
       candidate.close(openOnDevice(candidate, 'lo', 4))
       openSocket = (device, family) =>
         new Socket({
@@ -139,7 +160,10 @@ export function deviceBindingSupported(): Promise<boolean> {
         } as SocketConstructorOpts)
       return true
     } catch (error) {
-      console.warn('Per-network binding unavailable, using the default route:', error)
+      console.warn(
+        'Per-network binding unavailable; explicitly selected adapters will fail:',
+        error
+      )
       return false
     }
   })()
@@ -158,7 +182,18 @@ export function connectRoute(route: NetworkRoute, port: number): Socket {
 }
 
 function dial(device: string | undefined, options: TcpNetConnectOpts & { family?: 4 | 6 }): Socket {
-  if (!openSocket) return connect(options)
+  // A caller that selected an interface must never be silently sent through the OS default
+  // route. This includes platforms where binding support failed its probe. Returning a failed
+  // socket preserves the existing async error contract used by routes.ts.
+  if (!openSocket) {
+    if (device) {
+      const selectedDevice = device
+      const failed = new Socket()
+      process.nextTick(() => failed.destroy(new InterfaceBindingUnavailableError(selectedDevice)))
+      return failed
+    }
+    return connect(options)
+  }
   let socket: Socket | undefined
   try {
     if (!device && options.localAddress) {

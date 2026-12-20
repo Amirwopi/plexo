@@ -35,8 +35,7 @@ test.describe('pinned default download location & settings preferences', () => {
     await expect(dialog).toBeHidden()
 
     // Open via keyboard shortcut
-    const isMac = await plexo.evaluateMain(() => process.platform === 'darwin', null)
-    await page.keyboard.press(isMac ? 'Meta+,' : 'Control+,')
+    await page.keyboard.press('Control+,')
     await expect(dialog).toBeVisible()
     await dialog.getByRole('button', { name: 'Cancel' }).click()
     await expect(dialog).toBeHidden()

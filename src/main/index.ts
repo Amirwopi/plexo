@@ -22,6 +22,7 @@ import {
 } from './settings'
 import { startUpdater } from './updater'
 import { testKnobs } from './testKnobs'
+import { initializeNativeCore, shutdownNativeCore } from './native/core'
 import type { DownloadManager } from './download/downloadManager'
 
 import { observeExit, reportFailure, setReporting } from './reporting'
@@ -87,15 +88,6 @@ app.on('second-instance', (_event, argv) => {
   if (link) return offer(link)
   bringForward(ensureWindow())
 })
-// macOS hands links over as events, and may do so before the app is ready.
-app.on('open-url', (event, url) => {
-  event.preventDefault()
-  offer(url)
-})
-app.on('open-file', (event, path) => {
-  event.preventDefault()
-  offer(path)
-})
 // Windows and Linux put the first launch's link on its command line.
 const launchLink = linkFromArgs(process.argv)
 if (launchLink) offer(launchLink)
@@ -124,15 +116,10 @@ function createWindow(): void {
     // Matches the renderer's dark-mode background so a live window resize
     // (which briefly exposes the raw window background) doesn't flash white.
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff',
-    ...(process.platform !== 'darwin' ? { icon } : {}),
-    // One title bar on every OS: the renderer's own strip (see TitleBar.tsx), with the OS's
-    // window controls over it — macOS's traffic lights, or the minimize/maximize/close that
-    // Windows and Linux draw over the strip's right end.
+    icon,
+    // The renderer's title strip sits above Windows and Linux native controls.
     titleBarStyle: 'hidden',
-    ...(process.platform === 'darwin'
-      ? // Center the 14px native buttons in the renderer’s 32px macOS title bar.
-        { trafficLightPosition: { x: 16, y: 9 } }
-      : { titleBarOverlay: titleBarOverlay() }),
+    titleBarOverlay: titleBarOverlay(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       // A hidden e2e window would otherwise have its timers throttled.
@@ -156,7 +143,7 @@ function createWindow(): void {
   })
 
   mainWindow.on('close', (event) => {
-    if (isQuitting || process.platform === 'darwin') return
+    if (isQuitting) return
 
     const activeCount = downloadManager?.activeDownloadCount() ?? 0
     const runsForBrowser = keepsRunningForBrowser()
@@ -215,6 +202,10 @@ function createWindow(): void {
 
 app.whenReady().then(async () => {
   observeExit()
+  void initializeNativeCore().catch((error) => {
+    reportFailure('network', error)
+    console.error('[plexo] native core initialization failed', error)
+  })
   await setReporting((await loadSettings()).v1ErrorReporting === true)
   electronApp.setAppUserModelId('com.plexo.app')
 
@@ -228,11 +219,6 @@ app.whenReady().then(async () => {
   await sealProxyPasswords().catch((error) =>
     console.error('[plexo] failed to seal proxy passwords', error)
   )
-
-  // The macOS About window (Plexo › About Plexo); its copyright comes from electron-builder.yml.
-  app.setAboutPanelOptions({
-    credits: 'Developed by Anmol Kapil.\nmacOS code signing provided by Dhananjay Bhosale.'
-  })
 
   // Applied before the window is created so the initial background/icon already match —
   // the saved preference otherwise only takes effect on the next 'updated' event.
@@ -256,7 +242,7 @@ app.whenReady().then(async () => {
 
   nativeTheme.on('updated', () => {
     mainWindow?.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff')
-    if (process.platform !== 'darwin') mainWindow?.setTitleBarOverlay(titleBarOverlay())
+    mainWindow?.setTitleBarOverlay(titleBarOverlay())
   })
 
   createWindow()
@@ -285,7 +271,7 @@ app.on('before-quit', (event) => {
     app.exit(0)
   }, 3000)
 
-  void downloadManager.suspendAll().finally(() => {
+  void Promise.allSettled([downloadManager.suspendAll(), shutdownNativeCore()]).finally(() => {
     clearTimeout(forceQuitTimeout)
     quitAfterSuspending = true
     app.exit(0)
@@ -293,7 +279,6 @@ app.on('before-quit', (event) => {
 })
 
 app.on('window-all-closed', () => {
-  if (process.platform === 'darwin') return
   const activeCount = downloadManager?.activeDownloadCount() ?? 0
   if (!keepsRunningForBrowser() && activeCount === 0) return app.quit()
   ensureTray()

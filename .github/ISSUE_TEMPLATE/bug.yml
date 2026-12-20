@@ -18,7 +18,6 @@ body:
     attributes:
       label: Plexo version
       description: |
-        macOS: Plexo menu › About Plexo.
         Windows and Linux: the name of the file you installed (for example `plexo-1.0.0-rc.15-setup.exe`), or the update button in the bottom bar › Check for Updates…
       placeholder: 1.0.0-rc.15
     validations:
@@ -30,7 +29,6 @@ body:
       label: Operating system
       options:
         - Windows
-        - macOS
         - Linux
     validations:
       required: true
@@ -39,8 +37,7 @@ body:
     id: os-version
     attributes:
       label: OS version
-      description: Plexo needs macOS 13 or newer.
-      placeholder: Windows 11 24H2, macOS 15.5, Ubuntu 24.04…
+      placeholder: Windows 11 24H2, Ubuntu 24.04…
     validations:
       required: true
 

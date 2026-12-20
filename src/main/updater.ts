@@ -1,15 +1,7 @@
 import { reportFailure } from './reporting'
-import {
-  app,
-  dialog,
-  Menu,
-  shell,
-  type BrowserWindow,
-  type MenuItemConstructorOptions
-} from 'electron'
+import { app, dialog, type BrowserWindow } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { IpcChannels } from '../shared/ipc-channels'
-import { DOWNLOAD_PAGE } from '../shared/links'
 import type { UpdateState } from '../shared/types'
 import { saveSettings } from './settings'
 
@@ -25,11 +17,8 @@ export function updateState(): UpdateState {
 }
 
 function set(patch: Partial<UpdateState>): void {
-  const before = state
   state = { ...state, ...patch }
   getWindow()?.webContents.send(IpcChannels.updateStateChanged, state)
-  // Progress alone changes no menu item.
-  if (state.status !== before.status || state.autoUpdate !== before.autoUpdate) setAppMenu()
 }
 
 function answer(message: string, detail?: string): void {
@@ -40,8 +29,7 @@ function answer(message: string, detail?: string): void {
 
 function check(byUser = false): void {
   const { status } = state
-  // A failed install isn't retried on a timer: on an unsigned Mac it would fail again, after
-  // downloading the whole update again.
+  // A failed install isn't retried on a timer; the user can request another check.
   if (status === 'checking' || status === 'downloading' || status === 'ready') return
   if (status === 'error' && !byUser) return
   asked = byUser
@@ -64,39 +52,6 @@ export function setAutoUpdate(on: boolean): void {
   if (on && state.status === 'available') download()
 }
 
-/** The macOS app menu's update items. Windows and Linux windows show no menu bar, so Settings →
- * Updates offers the last two too, and the status bar's button the restart. */
-function menuItems(): MenuItemConstructorOptions[] {
-  const { status, version } = state
-  const items: MenuItemConstructorOptions[] = []
-  if (status === 'ready') {
-    items.push({ label: `Restart to Update to ${version}`, click: restartToUpdate })
-  } else if (status === 'downloading') {
-    items.push({ label: `Downloading ${version}…`, enabled: false })
-  } else if (status === 'available') {
-    items.push({ label: `Download Plexo ${version}`, click: download })
-  } else if (status === 'error') {
-    items.push({
-      label: `Get Plexo ${version} from the Website…`,
-      click: () => void shell.openExternal(DOWNLOAD_PAGE)
-    })
-  }
-  items.push(
-    {
-      label: status === 'checking' ? 'Checking for Updates…' : 'Check for Updates…',
-      enabled: status === 'idle' || status === 'available' || status === 'error',
-      click: () => check(true)
-    },
-    {
-      label: 'Update Automatically',
-      type: 'checkbox',
-      checked: state.autoUpdate,
-      click: (item) => setAutoUpdate(item.checked)
-    }
-  )
-  return items
-}
-
 export function checkForUpdates(): void {
   check(true)
 }
@@ -108,35 +63,6 @@ export function downloadUpdate(): void {
 export function restartToUpdate(): void {
   // Silent, and opened again after: the installer's own pages were all answered the first time.
   if (state.status === 'ready') autoUpdater.quitAndInstall(true, true)
-}
-
-/** Electron's default macOS menu, with the update items under the app's name. */
-function setAppMenu(): void {
-  if (process.platform !== 'darwin') return
-  Menu.setApplicationMenu(
-    Menu.buildFromTemplate([
-      {
-        label: app.name,
-        submenu: [
-          { role: 'about' },
-          { type: 'separator' },
-          ...menuItems(),
-          { type: 'separator' },
-          { role: 'services' },
-          { type: 'separator' },
-          { role: 'hide' },
-          { role: 'hideOthers' },
-          { role: 'unhide' },
-          { type: 'separator' },
-          { role: 'quit' }
-        ]
-      },
-      { role: 'fileMenu' },
-      { role: 'editMenu' },
-      { role: 'viewMenu' },
-      { role: 'windowMenu' }
-    ])
-  )
 }
 
 /** Checks GitHub Releases now and every few hours (see electron-builder.yml's publish), for the
@@ -169,12 +95,11 @@ export function startUpdater(window: () => BrowserWindow | null, autoUpdate: boo
     reportFailure('updater', error)
     console.error('[plexo] update failed', error)
     // Before an update is found (offline, GitHub down) there's nothing to show. After, the
-    // website still has it — the way an unsigned Mac build, which can't install it, gets it.
+    // website still has it.
     set({ status: state.version ? 'error' : 'idle' })
     answer('Couldn’t check for updates', 'Check your connection and try again.')
   })
 
-  setAppMenu()
   check()
   setInterval(check, CHECK_EVERY_MS)
 }

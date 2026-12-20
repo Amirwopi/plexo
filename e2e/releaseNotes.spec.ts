@@ -4,28 +4,19 @@ import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 const builds = (version: string): string[] => [
-  `plexo-${version}-arm64.AppImage`,
-  `plexo-${version}-arm64.dmg`,
   `plexo-${version}-setup.exe`,
-  `plexo-${version}-x64.dmg`,
   `plexo-${version}-x86_64.AppImage`,
-  `plexo-${version}.aarch64.rpm`,
   `plexo-${version}.x86_64.rpm`,
-  `plexo-${version}-arm64.tar.gz`,
   `plexo-${version}-x64.tar.gz`,
-  `plexo_${version}_amd64.deb`,
-  `plexo_${version}_arm64.deb`
+  `plexo_${version}_amd64.deb`
 ]
 
 /** What the app's updater reads besides the downloads (see src/main/updater.ts); the release
  * notes never list them. */
 const updateFiles = (version: string): string[] => [
-  `plexo-${version}-arm64-mac.zip`,
-  `plexo-${version}-x64-mac.zip`,
-  `plexo-${version}-arm64-mac.zip.blockmap`,
   `plexo-${version}-setup.exe.blockmap`
 ]
-const channelFiles = ['latest.yml', 'latest-mac.yml', 'latest-linux.yml']
+const channelFiles = ['latest.yml', 'latest-linux.yml']
 
 /** Writes channel files the way electron-builder does: the version first. */
 function writeChannelFiles(root: string, version: string, names = channelFiles): void {

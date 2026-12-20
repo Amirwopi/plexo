@@ -1499,7 +1499,7 @@ test.describe('NZB repair and unpacking without the tools', () => {
   test.use({ appEnv: { PATH: join(tmpdir(), 'plexo-no-tools') } })
 
   test('completes, saying which tool to install', async ({ plexo }) => {
-    test.skip(process.platform !== 'linux', 'looks outside PATH on Windows and macOS')
+    test.skip(process.platform !== 'linux', 'looks outside PATH on Windows')
     const server = await newsServer({
       files: [
         { name: 'Test.Release.7z', data: seededBytes(40 * KB, 61) },

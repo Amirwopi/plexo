@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
-import { app, type BrowserWindow } from 'electron'
+import type { BrowserWindow } from 'electron'
 import { IpcChannels } from '../shared/ipc-channels'
 import type { BrowserContext, PendingLink } from '../shared/types'
 
@@ -39,8 +39,7 @@ export function linkFromArgs(argv: readonly string[]): string | null {
   return null
 }
 
-/** Windows and macOS keep a background app from taking focus: Windows only flashes the taskbar
- * button unless the window is briefly on top, and macOS needs `steal`. */
+/** Briefly put the window above others so Windows shows the activated app rather than only flashing. */
 export function bringForward(window: BrowserWindow): void {
   if (window.isMinimized()) window.restore()
   if (process.platform === 'win32') {
@@ -50,7 +49,6 @@ export function bringForward(window: BrowserWindow): void {
     window.setAlwaysOnTop(false)
     return
   }
-  if (process.platform === 'darwin') app.focus({ steal: true })
   window.show()
   window.focus()
 }

@@ -21,7 +21,7 @@
   <a href="https://github.com/anmolkapil/plexo/releases/latest"><img src="https://img.shields.io/github/v/release/anmolkapil/plexo?label=release" alt="Latest release"></a>
   <a href="https://github.com/anmolkapil/plexo/releases"><img src="https://img.shields.io/github/downloads/anmolkapil/plexo/total" alt="Downloads"></a>
   <a href="https://github.com/anmolkapil/plexo/actions/workflows/ci.yml"><img src="https://github.com/anmolkapil/plexo/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
-  <a href="https://getplexo.app/#downloads"><img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-black" alt="macOS, Windows and Linux"></a>
+  <a href="https://getplexo.app/#downloads"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-black" alt="Windows and Linux"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/anmolkapil/plexo" alt="MIT license"></a>
 </p>
 
@@ -107,8 +107,6 @@ VPN, virtual, and isolated adapters show up in Plexo too, so check each network'
 
 Plexo can use any connection your operating system shows as a network adapter.
 
-- **iPhone on macOS**: in **System Settings › Network**, open **iPhone USB** and turn off **Disable unless needed**
-- **Android on macOS**: install TetherKit, as described below
 - **Phone on Windows**: install your phone maker's driver if the phone doesn't appear in Network Settings
 
 </details>
@@ -139,19 +137,6 @@ Leave **Streams** on **Auto** in **New download**. Auto lowers the streams when 
 
 </details>
 
-### Use an Android phone over USB on macOS
-
-macOS has no driver for RNDIS, the protocol Android's USB tethering uses, so the phone charges but no network adapter appears. [TetherKit](https://github.com/XiaoMiku01/TetherKit) is an open-source app that adds one without a kernel extension.
-
-1. Install TetherKit: `brew install XiaoMiku01/tap/tetherkit`
-2. Connect your phone over USB.
-3. On the phone, open **Settings › Network & internet › Hotspot & tethering** and turn on **USB tethering**.
-4. Open TetherKit. On first run, approve its helper with your password.
-5. Pick your phone, click **Connect**, then apply the IP settings.
-6. Open Plexo. The phone appears in the networks list.
-
-Thanks to [@XiaoMiku01](https://github.com/XiaoMiku01) for building and open-sourcing TetherKit.
-
 ## How it works
 
 Plexo downloads different parts of the same file through each internet connection you select, then assembles them on disk.
@@ -179,7 +164,6 @@ npm run dev
 | ------------------------- | ------------------------------------------------------------- |
 | `npm run test:e2e:smoke`  | Playwright smoke tests                                        |
 | `npm run test:e2e`        | The full end-to-end suite                                     |
-| `npm run build:mac`       | Creates macOS packages in `dist/`                             |
 | `npm run build:win`       | Creates the Windows installer in `dist/`                      |
 | `npm run build:unpack`    | Creates an unpacked app for the current platform in `dist/`   |
 | `npm run build:linux`     | Creates AppImage, `.deb`, `.rpm` and `.tar.gz` in `dist/`     |
@@ -194,8 +178,6 @@ Start with [open issues](https://github.com/anmolkapil/plexo/issues), or contrib
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, required checks and pull request guidance. For a substantial feature, [open an issue](https://github.com/anmolkapil/plexo/issues/new) to discuss the approach before implementing it.
 
 ## Acknowledgements
-
-Special thanks to [Dhananjay Bhosale](https://github.com/DhananjayBhosale) for code signing and notarizing the macOS app.
 
 ## License
 

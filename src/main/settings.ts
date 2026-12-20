@@ -266,6 +266,10 @@ function sanitizeSettings(parsed: unknown): AppSettings {
     settings.speedUnit = parsed.speedUnit
   }
   if (parsed.browserExtensionUsed === true) settings.browserExtensionUsed = true
+  if (parsed.httpBackend === 'rust' || parsed.httpBackend === 'typescript') {
+    settings.httpBackend = parsed.httpBackend
+  }
+  if (typeof parsed.httpFallback === 'boolean') settings.httpFallback = parsed.httpFallback
   return settings
 }
 

@@ -36,7 +36,7 @@ export interface Transfer {
   /** Its connections' work, each settling once that connection stops: the run waits on them. */
   running(): Iterable<Promise<void>>
   /** Stops every connection: a pause, a cancel, a failed download. */
-  abort(): void
+  abort(reason?: 'pause' | 'cancel'): void
   /** Forgets what only steers the current run. Done on a pause, a resume and as a run starts. */
   reset(): void
   /** Gets connections going again now, rather than when their backoff runs out: what held them

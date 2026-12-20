@@ -53,6 +53,13 @@ import { testKnobs } from '../testKnobs'
 import { rewindBlocks } from './blockProgress'
 import { DownloadFile } from './downloadFile'
 import { compareSamples, HttpTransfer, pickedStreams, splittable } from './httpTransfer'
+import { RustHttpTransfer, rustHttpTransferSupported } from './rustHttpTransfer'
+import {
+  initializeNativeCore,
+  loadNativeCore,
+  nativeCoreStatus,
+  nativeEngineInfo
+} from '../native/core'
 import { normalizeEtag } from './fileVersion'
 import { ensureDirectory, pathExists, reserveDestinationPath } from './paths'
 import { planBlocks, planDownload, planPieces } from './plan'
@@ -141,7 +148,9 @@ interface RuntimeFields {
 
 interface HttpDownloadRuntime extends RuntimeFields, HttpTransferTarget {
   kind: 'http'
-  transfer: HttpTransfer
+  transfer: HttpTransfer | RustHttpTransfer
+  backendUsed: 'rust' | 'typescript'
+  fallbackReason?: string
 }
 
 interface TorrentDownloadRuntime extends RuntimeFields, TorrentTransferTarget {
@@ -453,6 +462,14 @@ export class DownloadManager {
   /** Each network's addresses as last seen, by id: what tells a network that has changed. */
   private seenAddresses = new Map<string, string[]>()
   private networkPreferences: NetworkPreferences = {}
+  private httpBackend: 'rust' | 'typescript' = 'typescript'
+  private httpFallback = true
+  private rustLimitsUnsupported = false
+  private nativeReady: Promise<void> | null = null
+  private nativeInitializationState:
+    'not-found' | 'loaded' | 'initializing' | 'initialized' | 'failed' = 'not-found'
+  private lastNativeError: string | null = null
+  private nativeInitializationError: string | null = null
   /** The powerSaveBlocker keeping the computer awake while a download runs (see keepAwake). */
   private awakeBlocker: number | null = null
   /** How many downloads may run at once; the rest wait, queued (see pump). */
@@ -484,6 +501,73 @@ export class DownloadManager {
     await this.configureSettings(settings)
   }
 
+  async httpDiagnostics(): Promise<{
+    selectedBackend: 'rust' | 'typescript'
+    backendUsed: 'rust' | 'typescript' | null
+    fallbackReason: string | null
+    nativeAvailable: boolean
+    nativeVersion: string | null
+    interfaceBinding: 'available' | 'unavailable' | 'unknown'
+    activeCount: number
+    engineState: 'not-found' | 'loaded' | 'initializing' | 'initialized' | 'failed'
+    initializationError: string | null
+    lastBackendFailure: string | null
+    fallbackEnabled: boolean
+    lastNativeError: string | null
+  }> {
+    await this.initialization
+    const nativeStatus = nativeCoreStatus()
+    if (!nativeStatus.available) {
+      this.nativeInitializationState = 'not-found'
+      this.lastNativeError = nativeStatus.error
+    }
+    let nativeVersion: string | null = null
+    let binding: 'available' | 'unavailable' | 'unknown' = 'unknown'
+    if (nativeStatus.available) {
+      try {
+        const info = await nativeEngineInfo()
+        nativeVersion = info.version
+        binding = info.dnsInterfacePinningSupported ? 'available' : 'unavailable'
+      } catch (error) {
+        this.lastNativeError = error instanceof Error ? error.message : String(error)
+      }
+    }
+    const httpRuntimes = [...this.runtimes.values()].filter(
+      (runtime): runtime is HttpDownloadRuntime => runtime.kind === 'http'
+    )
+    const active = httpRuntimes.filter((runtime) => runtime.state.status === 'downloading')
+    const latest = httpRuntimes.at(-1)
+    const backendUsed = latest?.backendUsed ?? null
+    const nativeFailure = [...httpRuntimes]
+      .reverse()
+      .find(
+        (runtime) =>
+          runtime.transfer instanceof RustHttpTransfer && runtime.transfer.lastNativeError
+      )
+    if (nativeFailure?.transfer instanceof RustHttpTransfer) {
+      this.lastNativeError = nativeFailure.transfer.lastNativeError
+    }
+    const fallbackReason =
+      [...httpRuntimes].reverse().find((runtime) => runtime.fallbackReason)?.fallbackReason ??
+      (this.nativeInitializationError
+        ? `native initialization failed: ${this.nativeInitializationError}`
+        : null)
+    return {
+      selectedBackend: this.httpBackend,
+      backendUsed,
+      fallbackReason,
+      nativeAvailable: nativeStatus.available,
+      nativeVersion,
+      interfaceBinding: binding,
+      activeCount: active.length,
+      engineState: this.nativeInitializationState,
+      initializationError: this.nativeInitializationError,
+      lastBackendFailure: this.lastNativeError,
+      fallbackEnabled: this.httpFallback,
+      lastNativeError: this.lastNativeError
+    }
+  }
+
   /** How many downloads are currently downloading or queued. */
   activeDownloadCount(): number {
     let count = 0
@@ -498,6 +582,37 @@ export class DownloadManager {
   private async configureSettings(settings: AppSettings): Promise<void> {
     const previousPreferences = this.networkPreferences
     this.networkPreferences = settings.networkPreferences ?? {}
+    this.httpBackend = settings.httpBackend ?? 'typescript'
+    this.httpFallback = settings.httpFallback ?? true
+    if (this.httpBackend === 'rust') {
+      const core = loadNativeCore()
+      this.nativeInitializationState = core ? 'loaded' : 'not-found'
+      if (core) {
+        this.nativeInitializationState = 'initializing'
+        this.nativeReady ??= initializeNativeCore().then(
+          () => {
+            this.nativeInitializationState = 'initialized'
+          },
+          (error: unknown) => {
+            this.nativeInitializationState = 'failed'
+            this.lastNativeError = error instanceof Error ? error.message : String(error)
+            this.nativeInitializationError = this.lastNativeError
+            throw error
+          }
+        )
+        try {
+          await this.nativeReady
+        } catch {
+          // Selection remains observable; the transfer factory applies configured fallback policy.
+        }
+      }
+    }
+    this.rustLimitsUnsupported =
+      settings.slowMode === true ||
+      settings.speedLimit !== undefined ||
+      Object.values(settings.networkPreferences ?? {}).some(
+        (preference) => preference.speedLimit !== undefined || preference.dataLimit !== undefined
+      )
     this.downloadSchedule = settings.downloadSchedule
     this.scheduleLoaded = true
     const enrollmentChanged: DownloadRuntime[] = []
@@ -724,10 +839,65 @@ export class DownloadManager {
       getProxyForInterface: (networkId) => this.networkPreferences[networkId]?.proxy,
       refreshLink: () => this.refreshLink(runtime)
     }
+    const support = rustHttpTransferSupported(requestPayload)
+    const nativeAvailable = Boolean(loadNativeCore())
+    if (this.httpBackend === 'rust') {
+      this.nativeInitializationState = nativeAvailable ? 'loaded' : 'not-found'
+    }
+    if (this.httpBackend === 'rust' && nativeAvailable) {
+      this.nativeInitializationState = 'initializing'
+      this.nativeReady ??= initializeNativeCore().then(
+        () => {
+          this.nativeInitializationState = 'initialized'
+        },
+        (error: unknown) => {
+          this.nativeInitializationState = 'failed'
+          this.lastNativeError = error instanceof Error ? error.message : String(error)
+          this.nativeInitializationError = this.lastNativeError
+          throw error
+        }
+      )
+      void this.nativeReady.catch(() => undefined)
+    }
+    const fallbackReasons: string[] = []
+    if (!support.supported) fallbackReasons.push(support.reason ?? 'unsupported Rust request')
+    if (!nativeAvailable)
+      fallbackReasons.push(nativeCoreStatus().error ?? 'native core unavailable')
+    else if (this.lastNativeError)
+      fallbackReasons.push(`native initialization failed: ${this.lastNativeError}`)
+    if (this.rustLimitsUnsupported) {
+      fallbackReasons.push('Rust backend cannot enforce configured speed/data limits')
+    }
+
+    const shouldSelectRust = this.httpBackend === 'rust'
+    const canUseRust = fallbackReasons.length === 0
+    // Unsupported request/limit constraints and unavailable initialization cannot prove that the
+    // TypeScript backend would honor the same semantics, so fail closed rather than routing around
+    // the selected Rust policy. The fallback switch only governs recoverable native start failures.
+    const useRust = shouldSelectRust
+    const fallbackReason = shouldSelectRust && !canUseRust ? fallbackReasons.join('; ') : undefined
+    const unsupportedReason = shouldSelectRust && !canUseRust ? fallbackReason : undefined
+    const transfer: HttpTransfer | RustHttpTransfer = shouldSelectRust
+      ? new RustHttpTransfer(target, host, unsupportedReason)
+      : new HttpTransfer(target, host)
     const runtime: HttpDownloadRuntime = Object.assign(target, this.runtimeFields(), {
       kind: 'http' as const,
-      transfer: new HttpTransfer(target, host)
+      transfer,
+      backendUsed: useRust ? ('rust' as const) : ('typescript' as const),
+      fallbackReason
     })
+    if (useRust) {
+      runtime.transfer = new RustHttpTransfer(target, host, fallbackReason, (reason) => {
+        if (!this.httpFallback || runtime.state.status !== 'downloading') return false
+        runtime.fallbackReason = reason
+        runtime.backendUsed = 'typescript'
+        this.lastNativeError = reason
+        runtime.transfer = new HttpTransfer(target, host)
+        runtime.transfer.reset()
+        runtime.transfer.reconcile()
+        return true
+      })
+    }
     return runtime
   }
 
@@ -985,6 +1155,12 @@ export class DownloadManager {
       persisted.requestPayload.kind === 'http' && typeof persisted.browser === 'string'
         ? { ...persisted.requestPayload, browser: unsealBrowser(persisted.browser) }
         : persisted.requestPayload
+    // Explicit proxy choices cannot yet be honored. Keep the manifest/staging data untouched
+    // rather than restoring it with a different route; legacy requests without a choice retain
+    // the existing per-network proxy behavior.
+    if (requestPayload.kind === 'http' && requestPayload.proxySelection !== undefined) {
+      throw new Error('This saved download has an explicit proxy choice this version cannot honor.')
+    }
     const saved: SavedBlocks = { progress: persisted.progress, complete: persisted.complete }
     let state: DownloadState
     let runtime: DownloadRuntime
@@ -1194,6 +1370,11 @@ export class DownloadManager {
 
   async start(requestPayload: StartDownloadRequest): Promise<string> {
     await this.initialization
+    // Proxy selection is only a renderer-side type proposal in this phase. Refuse explicit
+    // selections rather than silently applying legacy per-network routing or connecting direct.
+    if (requestPayload.kind === 'http' && requestPayload.proxySelection !== undefined) {
+      throw new Error('Explicit per-download proxy selection is not available yet.')
+    }
     if (requestPayload.kind === 'http' && requestPayload.requestedUrl !== undefined) {
       requestPayload = { ...requestPayload, requestedUrl: webLink(requestPayload.requestedUrl) }
     }
@@ -2123,6 +2304,9 @@ export class DownloadManager {
         runtime.state.pausedAt ??= Date.now()
       }
       clearSpeeds(runtime.state)
+      // pause() above stops active writers before cleanup. Escalate that paused transfer to a
+      // terminal cancel so backend-owned checkpoints (including native metadata) are discarded.
+      runtime.transfer.abort('cancel')
       this.stopRun(runtime)
       this.pushUpdate(runtime, false)
       await runtime.runPromise?.catch(() => {})
@@ -2414,7 +2598,7 @@ export class DownloadManager {
   /** Stops the current run: every stream, and the run's own wait. */
   private stopRun(runtime: DownloadRuntime): void {
     runtime.stop.abort()
-    runtime.transfer.abort()
+    runtime.transfer.abort(runtime.state.status === 'paused' ? 'pause' : 'cancel')
     if (runtime.kind === 'nzb') runtime.postProcessing?.abort()
   }
 

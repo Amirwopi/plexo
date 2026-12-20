@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { BLOCK, expect, PlexoApp, test } from './fixtures'
 
 // E. The disk: out of space, folders vanishing, no permission. The small volumes are real
-// filesystems (a RAM disk on macOS, tmpfs on Linux), so ENOSPC comes from the OS, not a mock.
+// filesystem (tmpfs on Linux), so ENOSPC comes from the OS, not a mock.
 
 interface Volume {
   path: string
@@ -16,19 +16,6 @@ interface Volume {
 /** A real filesystem of `megabytes` size, or null where one can't be made without a password. */
 async function smallVolume(megabytes: number): Promise<Volume | null> {
   try {
-    if (process.platform === 'darwin') {
-      const name = `plexoe2e${process.pid}${Date.now() % 100000}`
-      const device = execFileSync('hdiutil', ['attach', '-nomount', `ram://${megabytes * 2048}`])
-        .toString()
-        .trim()
-      execFileSync('diskutil', ['erasevolume', 'HFS+', name, device], { stdio: 'ignore' })
-      return {
-        path: `/Volumes/${name}`,
-        dispose: async () => {
-          execFileSync('hdiutil', ['detach', device, '-force'], { stdio: 'ignore' })
-        }
-      }
-    }
     if (process.platform === 'linux') {
       const path = await mkdtemp(join(tmpdir(), 'plexo-vol-'))
       execFileSync('sudo', [

@@ -10,8 +10,8 @@
 ;(function (root) {
   'use strict'
 
-  var OS_ORDER = ['mac', 'win', 'linux']
-  var OS_LABEL = { mac: 'macOS', win: 'Windows', linux: 'Linux' }
+  var OS_ORDER = ['win', 'linux']
+  var OS_LABEL = { win: 'Windows', linux: 'Linux' }
 
   // What an installer that isn't code-signed (Windows) makes the OS say on first launch, and the
   // way past it: under the download button for the visitor's own OS, and with every other OS's
@@ -28,39 +28,25 @@
 
   // Shown under each OS's downloads. `code` spans are wrapped in backticks.
   var NOTES = {
-    mac: [
-      'Not sure which Mac you have? Apple menu → About This Mac: “Chip: Apple M…” is Apple silicon, “Processor: Intel…” is Intel.'
-    ],
-    win: ['One installer covers both regular (x64) and ARM PCs.'],
+    win: ['Windows x64 installer for Intel and AMD PCs.'],
     linux: [
       'AppImage: `chmod +x plexo-*.AppImage`, then run it. Recent Ubuntu needs FUSE 2 first: `sudo apt install libfuse2t64` (older releases call it `libfuse2`) — or use the .deb, which needs nothing extra.',
       '.deb: `sudo apt install ./plexo_*.deb`.',
       '.rpm (Fedora / RHEL): `sudo dnf install ./plexo-*.rpm`.',
       '.tar.gz (Arch, or anywhere without FUSE): `tar xzf plexo-*.tar.gz`, then run `./plexo` inside the extracted folder.',
       'Don’t open the AppImage with Disks (it isn’t a disk image — an “image is smaller than the target device” message means it was opened there). Make it executable and run it as above.',
-      'Using more than one network needs Linux kernel 5.7 or newer (any current distro); on older kernels Plexo can only use the default network.'
+      'Using a selected network depends on the kernel, namespace and runtime permissions. If binding is denied, Plexo reports an error instead of using a different network.'
     ]
   }
 
   /** Says what a release file is, from its name; null for anything we don't offer as a download. */
   function describe(name) {
     var n = String(name).toLowerCase()
-    var arch = /(arm64|aarch64)/.test(n) ? 'arm64' : /(x86_64|x64|amd64)/.test(n) ? 'x64' : 'any'
+    if (/arm64|aarch64/.test(n)) return null
+    var arch = /(x86_64|x64|amd64)/.test(n) ? 'x64' : 'any'
 
-    if (/\.dmg$/.test(n)) {
-      if (arch === 'arm64') return mk('mac', arch, 'dmg', 'Apple silicon', 'M1 and later · .dmg', 0)
-      if (arch === 'x64') return mk('mac', arch, 'dmg', 'Intel', 'Intel Macs · .dmg', 1)
-      return mk('mac', arch, 'dmg', 'macOS', '.dmg', 2)
-    }
     if (/\.exe$/.test(n)) {
-      // Our installer carries no architecture in its name because one file holds both.
-      if (arch === 'any') {
-        return mk('win', arch, 'exe', 'Windows 10 and 11', 'Installer · x64 and ARM64', 0)
-      }
-      if (arch === 'x64') {
-        return mk('win', arch, 'exe', 'Windows · x64', 'Installer · Intel and AMD PCs', 1)
-      }
-      return mk('win', arch, 'exe', 'Windows on ARM', 'Installer · ARM PCs', 2)
+      return mk('win', arch, 'exe', 'Windows 10 and 11 · x64', 'Installer · Intel and AMD PCs', 0)
     }
     if (/\.appimage$/.test(n)) {
       return mk(
@@ -69,7 +55,7 @@
         'appimage',
         'AppImage' + archSuffix(arch),
         'Runs on any distro, no install',
-        arch === 'arm64' ? 3 : 0
+        0
       )
     }
     if (/\.deb$/.test(n)) {
@@ -79,7 +65,7 @@
         'deb',
         'Debian / Ubuntu' + archSuffix(arch),
         '.deb package · Debian, Ubuntu, Mint',
-        arch === 'arm64' ? 4 : 1
+        1
       )
     }
     if (/\.rpm$/.test(n)) {
@@ -89,7 +75,7 @@
         'rpm',
         'Fedora / RHEL' + archSuffix(arch),
         '.rpm package · Fedora, RHEL, openSUSE',
-        arch === 'arm64' ? 5 : 2
+        2
       )
     }
     if (/\.tar\.gz$/.test(n)) {
@@ -99,7 +85,7 @@
         'tarball',
         'Archive' + archSuffix(arch),
         '.tar.gz · extract and run, no FUSE',
-        arch === 'arm64' ? 7 : 6
+        6
       )
     }
     return null
@@ -116,44 +102,31 @@
   /**
    * Which OS and CPU the visitor is on, as far as the browser will say. `nav` is what the page has
    * on `navigator`; `hint` is the result of userAgentData.getHighEntropyValues(['architecture']),
-   * which only Chromium browsers provide. `arch` is null when there is no evidence, and the page
-   * must not pretend otherwise: Safari and Firefox never say what chip a Mac has.
+   * which only Chromium browsers provide. `arch` is null when there is no evidence.
    */
   function detectEnvironment(nav, hint) {
     var ua = String((nav && nav.userAgent) || '')
     var platform = String((nav && nav.platform) || '')
     var s = ua + ' ' + platform
-    var touch = Number((nav && nav.maxTouchPoints) || 0)
-
-    // iPadOS reports itself as a Mac, with a touch screen.
-    if (/Android|iPhone|iPad|iPod/i.test(s) || (/Mac/i.test(platform) && touch > 1)) {
+    if (/Android|iPhone|iPad|iPod/i.test(s)) {
       var mobileArch = null
       if (hint && hint.architecture) {
         mobileArch =
           hint.architecture === 'arm' ? 'arm64' : hint.architecture === 'x86' ? 'x64' : null
       } else if (/x86_64|x64|amd64/i.test(s)) {
         mobileArch = 'x64'
-      } else if (/arm|aarch64|iPhone|iPad|iPod/i.test(s) || (/Mac/i.test(platform) && touch > 1)) {
+      } else if (/arm|aarch64|iPhone|iPad|iPod/i.test(s)) {
         mobileArch = 'arm64'
       }
       return { os: 'mobile', arch: mobileArch }
     }
     if (/CrOS/.test(s)) return { os: 'other', arch: null }
 
-    var os = /Windows|Win32|Win64/i.test(s)
-      ? 'win'
-      : /Macintosh|MacIntel|Mac OS X/i.test(s)
-        ? 'mac'
-        : /Linux|X11/i.test(s)
-          ? 'linux'
-          : 'other'
+    var os = /Windows|Win32|Win64/i.test(s) ? 'win' : /Linux|X11/i.test(s) ? 'linux' : 'other'
 
     var arch = null
-    if (hint && hint.architecture) {
-      arch = hint.architecture === 'arm' ? 'arm64' : hint.architecture === 'x86' ? 'x64' : null
-    } else if (os === 'linux') {
-      arch = /aarch64|arm64|armv8/i.test(s) ? 'arm64' : /x86_64|x64|amd64/i.test(s) ? 'x64' : null
-    }
+    if (hint && hint.architecture) arch = hint.architecture === 'x86' ? 'x64' : null
+    else if (/x86_64|x64|amd64/i.test(s)) arch = 'x64'
     return { os: os, arch: arch }
   }
 
@@ -178,25 +151,7 @@
     var hint = null
     var primary
 
-    if (env.os === 'mac') {
-      // Only Apple silicon Macs are still sold, and macOS 27 needs one, so that is the default
-      // when the browser can't say. Either way the other chip is one click away.
-      var want = env.arch || 'arm64'
-      primary = byArch(mine, want) || mine[0]
-      var other = mine.filter(function (a) {
-        return a !== primary
-      })[0]
-      if (other) {
-        alternates.push({
-          text:
-            primary.arch === 'x64'
-              ? 'On an Apple silicon Mac? Get the Apple silicon build'
-              : 'On an Intel Mac? Get the Intel build',
-          asset: other
-        })
-      }
-      if (!env.arch) hint = 'Not sure which? Apple menu → About This Mac.'
-    } else if (env.os === 'win') {
+    if (env.os === 'win') {
       primary = byArch(mine, env.arch || 'any') || byArch(mine, 'any') || mine[0]
       mine.forEach(function (a) {
         if (a !== primary) alternates.push({ text: 'Get ' + a.title, asset: a })
@@ -211,12 +166,6 @@
         return a.kind === 'deb' && a.arch === primary.arch
       })[0]
       if (pkg) alternates.push({ text: 'On Debian or Ubuntu? Get the .deb', asset: pkg })
-      if (!env.arch) {
-        var arm = byArch(images, 'arm64')
-        if (arm && arm !== primary) {
-          alternates.push({ text: 'On an ARM64 machine? Get the ARM64 AppImage', asset: arm })
-        }
-      }
     }
     return { primary: primary, alternates: alternates, hint: hint }
   }
@@ -240,7 +189,7 @@
 
     var chosen = choose(assets, env || { os: 'other', arch: null })
     var primary = chosen && chosen.primary
-    // Only a build we know fits is recommended. Without the CPU, an arm64 or x64 build is a guess.
+    // Only a build we know fits is recommended.
     var known = primary && (env.arch || primary.arch === 'any') ? primary : null
 
     var groups = OS_ORDER.map(function (os) {
@@ -266,7 +215,7 @@
       return g.rows.length > 0
     })
 
-    var desktop = env && (env.os === 'mac' || env.os === 'win' || env.os === 'linux')
+    var desktop = env && (env.os === 'win' || env.os === 'linux')
     return {
       groups: groups,
       primary: primary

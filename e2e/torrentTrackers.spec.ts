@@ -51,7 +51,7 @@ test.describe('torrent tracker helpers', () => {
     expect(invalidCount).toBe(2)
   })
 
-  test('parseTrackerList supports Windows (CRLF), Linux (LF), and macOS (CR) line breaks', () => {
+  test('parseTrackerList supports CRLF, LF, and CR line breaks', () => {
     const windowsCrlf =
       'udp://tracker.opentrackr.org:1337/announce\r\n\r\nhttp://tracker.example.com/announce\r\n'
     const linuxLf =
