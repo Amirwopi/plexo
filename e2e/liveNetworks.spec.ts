@@ -87,9 +87,22 @@ test.describe('two networks @smoke', () => {
     expect(network(gone, 'b')?.enabled, 'still the user’s pick').toBe(true)
     const goneAt = origin.log.length
 
+    const beforeBack = await plexo.currentHttp()
     await setNetworks(plexo, NETWORKS)
-    await plexo.waitForHttpStatus('completed')
-    expect(origin.log.slice(goneAt).some(overB), 'b carried more once it was back').toBe(true)
+    const done = await plexo.waitForHttpStatus('completed')
+    const after = origin.log.slice(goneAt)
+    const bBefore = network(beforeBack!, 'b')?.bytesDownloaded ?? 0
+    const bAfter = network(done, 'b')?.bytesDownloaded ?? 0
+    expect(
+      after.some(overB),
+      `b carried more once it was back (b bytes ${bBefore} -> ${bAfter}, status=${
+        network(done, 'b')?.status
+      }, streams=${done.streams
+        .map((stream) => `${stream.interfaceId}:${stream.status}`)
+        .join(',')}, after=${after
+        .map((entry) => `${entry.n}:${entry.from}:${entry.range?.start}`)
+        .join(' ')})`
+    ).toBe(true)
   })
 
   test('a network that turns up mid-download is listed off; it carries traffic only while switched on', async ({

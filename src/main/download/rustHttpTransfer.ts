@@ -532,6 +532,24 @@ export class RustHttpTransfer implements Transfer {
           await this.poll(id)
           return
         }
+        // A network change can arrive after buildRequest captured the route list but before the
+        // operation id was known (reconcile ignores changes while a start is pending). Apply it
+        // now instead of waiting for the next manager tick, so a network that just came back is
+        // used before the remaining networks can finish the download.
+        if (!this.restartPending) {
+          const desired = this.desiredNetworks()
+          let desiredKey = ''
+          if (desired.length > 0) {
+            try {
+              desiredKey = this.networkKeyFor(desired)
+            } catch {
+              desiredKey = 'unresolved'
+            }
+          }
+          if (desired.length === 0 || desiredKey !== this.launchedNetworkKey) {
+            this.restartForNetworks(desired.length === 0)
+          }
+        }
         await this.poll(id)
       } catch (error) {
         this.lastError = errorMessage(error)
