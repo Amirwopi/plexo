@@ -10,6 +10,16 @@
 
   root.PlexoChangelog = [
     {
+      version: 'v1.1.3',
+      items: [
+        {
+          kind: 'improved',
+          title: 'Windows and Linux releases',
+          text: 'Windows and Linux x64 packages are built together from the same versioned release.'
+        }
+      ]
+    },
+    {
       version: 'v1.1.2',
       items: [
         {

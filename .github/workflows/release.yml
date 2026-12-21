@@ -17,6 +17,7 @@ jobs:
   build:
     name: Build (${{ matrix.os }})
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: windows-latest
@@ -41,7 +42,11 @@ jobs:
         if: github.event_name == 'push'
         shell: bash
         run: |
-          test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+          package_version="$(node -p "require('./package.json').version")"
+          if [[ "v$package_version" != "$GITHUB_REF_NAME" ]]; then
+            echo "::error::Release tag $GITHUB_REF_NAME does not match package.json version $package_version."
+            exit 1
+          fi
           node scripts/release-notes.mjs "$GITHUB_REF_NAME" --changelog > /dev/null
 
       - name: Install Linux packaging tools
@@ -116,7 +121,12 @@ jobs:
         run: |
           node scripts/release-notes.mjs "$TAG" > "$RUNNER_TEMP/notes.md"
           node scripts/release-notes.mjs "$TAG" --files > "$RUNNER_TEMP/files.txt"
-          # Not --prerelease, even for an rc: the app updates to the release GitHub marks Latest,
-          # and a pre-release never is (see src/main/updater.ts).
-          xargs -d '\n' gh release create "$TAG" --draft --title "$TAG" \
-            --notes-file "$RUNNER_TEMP/notes.md" < "$RUNNER_TEMP/files.txt"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+            xargs -d '\n' gh release upload "$TAG" --clobber < "$RUNNER_TEMP/files.txt"
+          else
+            # Not --prerelease, even for an rc: the app updates to the release GitHub marks Latest,
+            # and a pre-release never is (see src/main/updater.ts).
+            xargs -d '\n' gh release create "$TAG" --draft --title "$TAG" \
+              --notes-file "$RUNNER_TEMP/notes.md" < "$RUNNER_TEMP/files.txt"
+          fi
