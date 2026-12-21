@@ -1,4 +1,10 @@
 import type {
+  DebugExportResult,
+  DebugLogStats,
+  DebugRendererLogInput,
+  DebugSnapshot
+} from './debug'
+import type {
   AppSettings,
   DownloadUpdate,
   FinishedDownload,
@@ -21,7 +27,7 @@ import type {
 
 /** The request/response half of the IPC surface (every IpcChannels entry except the
  * main->renderer push events, downloadUpdated, networksChanged, magnetCheckStatus, historyChanged,
- * linkReceived and updateStateChanged) — one source of truth for
+ * linkReceived, updateStateChanged, telegramAuthChanged and debugEvent) — one source of truth for
  * both plexoApi (preload) and registerIpcHandlers (main), so a signature drift between the two
  * is a compile error instead of a runtime one. */
 export interface IpcContract {
@@ -116,4 +122,15 @@ export interface IpcContract {
   saveUsenetBackup: { args: [server: UsenetServerInput | null]; result: UsenetServer }
   /** Connects and signs in, over the computer's default route; throws what went wrong. */
   testUsenetServer: { args: [server: UsenetServerInput, backup?: boolean]; result: void }
+  /** Opens (or focuses) the Advanced Debug window. Available to the primary window and debug window. */
+  openDebugWindow: { args: []; result: void }
+  /** All buffered debug logs plus sanitized runtime diagnostics. */
+  getDebugSnapshot: { args: []; result: DebugSnapshot }
+  clearDebugLogs: { args: []; result: DebugLogStats }
+  /** Asks for a save path and writes the current snapshot (logs + diagnostics) as JSON. */
+  exportDebugLogs: { args: []; result: DebugExportResult }
+  /** Writes text prepared by the debug window (e.g. copied log lines) to the clipboard. */
+  copyDebugText: { args: [text: string]; result: void }
+  /** Forwards a renderer console line or window error into the main-process debug ring. */
+  logDebugRenderer: { args: [entry: DebugRendererLogInput]; result: void }
 }

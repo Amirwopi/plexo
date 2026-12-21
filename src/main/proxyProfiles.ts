@@ -3,7 +3,12 @@ import { isIP } from 'node:net'
 import { chmod, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, safeStorage } from 'electron'
-import type { ProxyProfileInput, ProxyProfileSummary, ResolvedProxyProfile } from '../shared/types'
+import type {
+  ProxyProfileInput,
+  ProxyProfileSummary,
+  ProxyType,
+  ResolvedProxyProfile
+} from '../shared/types'
 
 interface StoredProfile extends ProxyProfileSummary {
   encryptedPassword?: string
@@ -46,7 +51,12 @@ export function setProxyProfileStorageForTests(adapter: StorageAdapter): void {
 const dbPath = (): string => join(storage.userDataPath(), 'proxy-profiles.json')
 const legacySecretsPath = (): string => join(storage.userDataPath(), 'proxy-profile-secrets.json')
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const PROXY_TYPES: readonly ProxyType[] = ['http', 'https', 'socks4', 'socks5']
 let writeQueue: Promise<void> = Promise.resolve()
+
+function isProxyType(value: unknown): value is ProxyType {
+  return typeof value === 'string' && (PROXY_TYPES as readonly string[]).includes(value)
+}
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -62,22 +72,25 @@ function cleanInput(value: unknown): ProxyProfileInput {
     return fail('Invalid proxy profile fields.')
   if (value.id !== undefined && (typeof value.id !== 'string' || !UUID.test(value.id)))
     return fail('Invalid proxy profile ID.')
-  if (value.type !== 'http' && value.type !== 'socks5') return fail('Choose HTTP or SOCKS5.')
+  if (!isProxyType(value.type)) return fail('Choose HTTP, HTTPS, SOCKS4 or SOCKS5.')
   if (typeof value.host !== 'string') return fail('Enter a proxy host.')
-  const host = value.host.trim()
-  const literal = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
+  const rawHost = value.host.trim()
+  const bracketed = rawHost.startsWith('[') && rawHost.endsWith(']')
+  const literal = bracketed ? rawHost.slice(1, -1) : rawHost
   const validName =
     /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)(?:\.(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?))*\.?$/.test(
-      host
+      rawHost
     )
   if (
-    !host ||
-    host.length > 253 ||
-    /[\s/@?#]/.test(host) ||
-    host.includes('://') ||
+    !rawHost ||
+    rawHost.length > 253 ||
+    /[\s/@?#]/.test(rawHost) ||
+    rawHost.includes('://') ||
     (!isIP(literal) && !validName)
   )
     return fail('Enter a valid proxy host.')
+  // Store IPv6 literals canonically without URL brackets; connector code handles plain addresses.
+  const host = isIP(literal) === 6 ? literal : rawHost
   if (!Number.isInteger(value.port) || (value.port as number) < 1 || (value.port as number) > 65535)
     return fail('Port must be between 1 and 65535.')
   if (typeof value.enabled !== 'boolean') return fail('Choose whether the profile is enabled.')
@@ -130,9 +143,11 @@ function safeSummary(profile: StoredProfile): ProxyProfileSummary {
 function isStoredProfile(value: unknown): value is StoredProfile {
   return (
     record(value) &&
+    !Object.hasOwn(value, 'password') &&
+    !Object.hasOwn(value, 'sealedPassword') &&
     typeof value.id === 'string' &&
     UUID.test(value.id) &&
-    (value.type === 'http' || value.type === 'socks5') &&
+    isProxyType(value.type) &&
     typeof value.host === 'string' &&
     Number.isInteger(value.port) &&
     (value.port as number) >= 1 &&
@@ -208,6 +223,11 @@ async function migrateLegacy(rawMetadata: unknown): Promise<Database> {
     throw new Error('Legacy proxy credentials are invalid; existing data was not changed.')
   const profiles: StoredProfile[] = []
   for (const raw of rawMetadata) {
+    if (!record(raw) || Object.hasOwn(raw, 'password') || Object.hasOwn(raw, 'sealedPassword')) {
+      throw new Error(
+        'Legacy proxy profile contains plaintext credentials; plaintext credentials are not imported and existing data was not changed.'
+      )
+    }
     if (!isStoredProfile(raw))
       throw new Error('Legacy proxy profile metadata is invalid; existing data was not changed.')
     const secret = legacySecrets[raw.id]
@@ -219,12 +239,20 @@ async function migrateLegacy(rawMetadata: unknown): Promise<Database> {
         'Secure credential storage is unavailable; legacy credentials were not migrated.'
       )
     }
-    if (secret !== undefined && !raw.hasPassword) {
-      throw new Error('Legacy proxy credentials are inconsistent; existing data was not changed.')
-    }
     if (raw.hasPassword && secret === undefined) {
-      // Retain metadata but make credential loss explicit; user must re-enter the password.
-      profiles.push({ ...raw, username: undefined, hasPassword: false })
+      // Retain non-secret metadata but make credential loss explicit; the user must re-enter
+      // both username and password instead of silently trusting a partial credential.
+      profiles.push({
+        id: raw.id,
+        ...(raw.name ? { name: raw.name } : {}),
+        type: raw.type,
+        host: raw.host,
+        port: raw.port,
+        hasPassword: false,
+        enabled: raw.enabled,
+        createdAt: raw.createdAt,
+        updatedAt: raw.updatedAt
+      })
       continue
     }
     if (
@@ -242,9 +270,19 @@ async function migrateLegacy(rawMetadata: unknown): Promise<Database> {
     ) {
       throw new Error('Legacy proxy credentials are inconsistent; existing data was not changed.')
     }
+    // Copy only known fields so unknown legacy properties (including clear-text secrets) can
+    // never ride along into the authoritative database.
     profiles.push({
-      ...raw,
-      ...(!secret && !raw.username ? { hasPassword: false } : {}),
+      id: raw.id,
+      ...(raw.name ? { name: raw.name } : {}),
+      type: raw.type,
+      host: raw.host,
+      port: raw.port,
+      ...(raw.username ? { username: raw.username } : {}),
+      hasPassword: raw.hasPassword,
+      enabled: raw.enabled,
+      createdAt: raw.createdAt,
+      updatedAt: raw.updatedAt,
       ...(secret ? { encryptedPassword: secret.ciphertext as string } : {})
     })
   }

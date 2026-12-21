@@ -27,10 +27,26 @@ export function HttpBackendPage(): React.JSX.Element {
   }
 
   useEffect(() => {
-    void refresh()
+    let active = true
+    void window.plexo.httpDiagnostics().then(
+      (next) => {
+        if (!active) return
+        setDiagnostics(next)
+        setError(null)
+      },
+      (cause: unknown) => {
+        if (active) setError(describeError(cause))
+      }
+    )
+    return () => {
+      active = false
+    }
   }, [])
 
-  const change = async (patch: { httpBackend?: 'rust' | 'typescript'; httpFallback?: boolean }) => {
+  const change = async (patch: {
+    httpBackend?: 'rust' | 'typescript'
+    httpFallback?: boolean
+  }): Promise<void> => {
     setBusy(true)
     setError(null)
     try {
@@ -48,7 +64,9 @@ export function HttpBackendPage(): React.JSX.Element {
       <div>
         <h2 className="font-semibold">HTTP engine</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          TypeScript remains the default. Rust is experimental and must be selected explicitly.
+          Rust is the default HTTP engine on Windows x64 and Linux x64. TypeScript remains available
+          as the reference backend and as the fallback for unsupported limits or request options;
+          routing errors never silently switch backends.
         </p>
       </div>
       {diagnostics ? (
@@ -121,12 +139,12 @@ export function HttpBackendPage(): React.JSX.Element {
                 void change({ httpBackend: event.target.value as 'rust' | 'typescript' })
               }
             >
-              <option value="typescript">TypeScript (default)</option>
-              <option value="rust">Rust (experimental)</option>
+              <option value="rust">Rust (default)</option>
+              <option value="typescript">TypeScript (reference backend)</option>
             </select>
           </label>
           <label className="flex items-center justify-between gap-3 text-sm">
-            Allow fallback for supported non-routing failures
+            Allow TypeScript fallback for unsupported capabilities or non-routing start failures
             <Switch
               checked={diagnostics.fallbackEnabled}
               disabled={busy}
@@ -134,12 +152,27 @@ export function HttpBackendPage(): React.JSX.Element {
             />
           </label>
           <p className="text-xs leading-relaxed text-muted-foreground">
-            Fallback is never used when the selected interface or proxy route cannot be verified.
-            Proxy credentials and request secrets are not shown here.
+            Fallback is never used when the selected interface or proxy route cannot be verified, or
+            after a native operation has started. Proxy credentials and request secrets are not
+            shown here.
           </p>
-          <Button type="button" variant="secondary" disabled={busy} onClick={() => void refresh()}>
-            Refresh diagnostics
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => void refresh()}
+            >
+              Refresh diagnostics
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => void window.plexo.openDebugWindow().catch(() => {})}
+            >
+              Open Advanced Debug
+            </Button>
+          </div>
         </>
       ) : (
         <p role="status" className="text-sm text-muted-foreground">

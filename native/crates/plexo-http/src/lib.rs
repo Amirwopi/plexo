@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_arguments)]
+
 pub mod client;
 pub mod engine;
 pub mod model;
@@ -5,14 +7,15 @@ pub mod probe;
 pub mod range;
 
 pub use client::{HttpClient, USER_AGENT};
-pub use engine::download;
+pub use engine::{download, download_with_rate};
 pub use model::*;
 pub use probe::{probe, sanitize_file_name};
 pub use range::{
-    basic_authorization, compare_version, cookie_header, default_file_name, header_value,
-    is_empty_content_range, is_html_content_type, normalize_etag, parse_content_disposition_filename,
-    parse_content_length, parse_content_range, parse_unsatisfied_range_total, retry_after_ms,
-    validate_browser_context, validate_headers, validate_url, FileVersion, VersionCheck,
+    FileVersion, VersionCheck, basic_authorization, compare_version, cookie_header,
+    default_file_name, header_value, is_empty_content_range, is_html_content_type, normalize_etag,
+    parse_content_disposition_filename, parse_content_length, parse_content_range,
+    parse_unsatisfied_range_total, retry_after_ms, validate_browser_context, validate_headers,
+    validate_url,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

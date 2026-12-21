@@ -44,6 +44,14 @@ export interface Transfer {
   wake(pick: (networkId: string) => boolean, reconnect: (networkId: string) => boolean): void
   /** The computer woke from sleep: every judgement made by the clock starts over. */
   systemResumed(now: number): void
+  /** The manager adopted a replacement link (verified byte match). Backends with their own
+   * checkpoint may need to adjust how the next run treats accepted versions/progress. */
+  relinkChanged?(force: boolean): void
+  /** The manager published the completed file to its destination. Backends may now remove
+   * checkpoint data that was kept only to retry publication. */
+  published?(): Promise<void> | void
+  /** Remove backend checkpoint files when the manager discards a partial download. */
+  discardCheckpoint?(): Promise<void> | void
 }
 
 /** The parts of a download a transfer works on. The manager owns them; this is the same object. */
@@ -109,6 +117,8 @@ export interface TransferHost {
   failNetwork(network: DownloadNetwork, cause: unknown): void
   scheduleUpdate(): void
   getProxyForInterface?(networkId: string): ProxyConfig | undefined
+  /** Global speed cap (bytes/s) currently configured; slow mode resolves to its effective rate. */
+  getSpeedLimitForRust?(): number | undefined
   /** The server turned the download's link away (401, 403, 410): asks the link it was given for
    * a fresh one to the same file and switches to it. Whether it did; undefined when there's no
    * other link to ask. */

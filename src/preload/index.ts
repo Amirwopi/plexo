@@ -3,6 +3,13 @@ import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'ele
 import { IpcChannels } from '../shared/ipc-channels'
 import type { IpcContract } from '../shared/ipc-contract'
 import type {
+  DebugEvent,
+  DebugExportResult,
+  DebugLogStats,
+  DebugRendererLogInput,
+  DebugSnapshot
+} from '../shared/debug'
+import type {
   AppSettings,
   DownloadUpdate,
   InitialState,
@@ -25,14 +32,17 @@ function invoke<K extends keyof IpcContract>(
   return ipcRenderer.invoke(IpcChannels[channel], ...args)
 }
 
-// Only configured builds need the SDK's sandbox-compatible forwarding bridge.
-const initialState = ipcRenderer.sendSync(IpcChannels.getInitialState) as InitialState
-if (initialState.reportingAvailability === 'configured') hookupIpc()
+// Only configured builds need the SDK's sandbox-compatible forwarding bridge. Electron can run
+// the preload for the window's initial empty document before the trusted page URL is committed;
+// main authorizes only its exact URL, so that early run gets no state and must stay quiet. The
+// real page's run receives the state and exposes it to the renderer.
+const initialState = ipcRenderer.sendSync(IpcChannels.getInitialState) as InitialState | undefined
+if (initialState?.reportingAvailability === 'configured') hookupIpc()
 
 const plexoApi = {
   platform: process.platform,
-  // Sync on purpose — see InitialState. One small read, once, before the renderer's first paint.
-  initialState,
+  // Sync on purpose - see InitialState. One small read, once, before the renderer's first paint.
+  initialState: initialState as InitialState,
 
   listInterfaces: () => invoke('listInterfaces'),
   deviceBindingSupported: () => invoke('deviceBindingSupported'),
@@ -145,6 +155,22 @@ const plexoApi = {
     const listener = (_event: IpcRendererEvent, status: MagnetCheckStatus): void => callback(status)
     ipcRenderer.on(IpcChannels.magnetCheckStatus, listener)
     return () => ipcRenderer.removeListener(IpcChannels.magnetCheckStatus, listener)
+  },
+
+  /** Opens (or focuses) the Advanced Debug window. */
+  openDebugWindow: (): Promise<void> => invoke('openDebugWindow'),
+  getDebugSnapshot: (): Promise<DebugSnapshot> => invoke('getDebugSnapshot'),
+  clearDebugLogs: (): Promise<DebugLogStats> => invoke('clearDebugLogs'),
+  exportDebugLogs: (): Promise<DebugExportResult> => invoke('exportDebugLogs'),
+  copyDebugText: (text: string): Promise<void> => invoke('copyDebugText', text),
+  logDebugRenderer: (entry: DebugRendererLogInput): Promise<void> =>
+    invoke('logDebugRenderer', entry),
+
+  /** Live log batches, clear notices and diagnostics snapshots pushed to the debug window. */
+  onDebugEvent: (callback: (event: DebugEvent) => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, payload: DebugEvent): void => callback(payload)
+    ipcRenderer.on(IpcChannels.debugEvent, listener)
+    return () => ipcRenderer.removeListener(IpcChannels.debugEvent, listener)
   }
 }
 

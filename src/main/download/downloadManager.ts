@@ -1,8 +1,9 @@
 import { reportFailure } from '../reporting'
+import { renameWithRetry, writeDurably } from '../jsonFile'
 import { trashDownload } from './trashDownload'
 import { describeError } from '../../shared/errors'
 import { randomUUID } from 'node:crypto'
-import { lstat, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises'
+import { lstat, readFile, readdir, rm, stat, statfs, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, sep } from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { app, Notification, powerSaveBlocker, safeStorage, shell } from 'electron'
@@ -10,6 +11,7 @@ import { scheduleWindow } from '../../shared/downloadSchedule'
 import { IpcChannels } from '../../shared/ipc-channels'
 import { taskbarProgress, type TaskbarDownload } from '../../shared/taskbarProgress'
 import {
+  DEFAULT_SLOW_MODE_SPEED,
   DOWNLOADS_AT_ONCE,
   SPEED_HISTORY_SECONDS,
   type AppSettings,
@@ -28,6 +30,7 @@ import {
   type NetworkPreferences,
   type NetworkStatus,
   type HttpProbeResult,
+  type ProxyConfig,
   type NzbDownloadState,
   type NzbSegmentState,
   type StartDownloadRequest,
@@ -47,6 +50,7 @@ import {
 import { mergeTrackers, normalizeTrackerUrl } from '../../shared/torrentTrackers'
 import { Limits } from '../network/limits'
 import { loadSettings } from '../settings'
+import { resolveProxyProfile } from '../proxyProfiles'
 import type { TelegramServiceApi } from '../telegram/service'
 import { addToHistory, findInHistory, removeFromHistory } from './history'
 import { testKnobs } from '../testKnobs'
@@ -146,11 +150,16 @@ interface RuntimeFields {
   fileChoices: number
 }
 
+/** Per-download proxy decision resolved in the main process. Passwords live only in this object
+ * and are never written to the manifest (which keeps the profile id) or sent to the renderer. */
+type HttpProxyResolution = { ok: true; proxy: ProxyConfig | null } | { ok: false; error: string }
+
 interface HttpDownloadRuntime extends RuntimeFields, HttpTransferTarget {
   kind: 'http'
   transfer: HttpTransfer | RustHttpTransfer
   backendUsed: 'rust' | 'typescript'
   fallbackReason?: string
+  proxyResolution?: HttpProxyResolution
 }
 
 interface TorrentDownloadRuntime extends RuntimeFields, TorrentTransferTarget {
@@ -393,6 +402,12 @@ function isCurrentManifest(value: unknown, id: string): value is PersistedDownlo
   return manifest?.version === 7 && manifest.state?.id === id
 }
 
+/** A manifest another version of Plexo wrote: whole, but not one this version reads. */
+function isOtherVersion(value: unknown): boolean {
+  const version = (value as { version?: unknown } | null)?.version
+  return typeof version === 'number' && version !== 7
+}
+
 /**
  * Where a saved download that can't be restored kept its partial data beside its destination:
  * only what is unmistakably Plexo's, so that a damaged manifest can never point it at a real file.
@@ -410,8 +425,9 @@ async function partialLeftovers(persisted: unknown): Promise<string[]> {
   const leftovers: string[] = []
   const partial = manifest?.partialPath
   if (typeof partial === 'string' && isAbsolute(partial)) {
-    if (partial.endsWith('.plexo')) leftovers.push(partial)
-    else if (dirname(partial).endsWith('.plexo')) leftovers.push(dirname(partial))
+    if (partial.endsWith('.plexo')) {
+      leftovers.push(partial, `${partial}.meta.json`, `${partial}.meta.json.lock`)
+    } else if (dirname(partial).endsWith('.plexo')) leftovers.push(dirname(partial))
   }
   const placeholder = manifest?.state?.destinationPath
   if (
@@ -462,14 +478,21 @@ export class DownloadManager {
   /** Each network's addresses as last seen, by id: what tells a network that has changed. */
   private seenAddresses = new Map<string, string[]>()
   private networkPreferences: NetworkPreferences = {}
-  private httpBackend: 'rust' | 'typescript' = 'typescript'
+  private httpBackend: 'rust' | 'typescript' = 'rust'
   private httpFallback = true
+  /** Effective global cap (slow mode resolves to its rate); undefined when unlimited. */
+  private httpSpeedLimit: number | undefined
+  /** Per-network speed/data limits need manager-side accounting the native engine does not have. */
   private rustLimitsUnsupported = false
   private nativeReady: Promise<void> | null = null
   private nativeInitializationState:
     'not-found' | 'loaded' | 'initializing' | 'initialized' | 'failed' = 'not-found'
   private lastNativeError: string | null = null
   private nativeInitializationError: string | null = null
+  /** Last HTTP transfer's effective backend and fallback reason, kept after it moves to history
+   * so diagnostics do not go blank the moment a download completes. */
+  private lastHttpBackendUsed: 'rust' | 'typescript' | null = null
+  private lastHttpFallbackReason: string | null = null
   /** The powerSaveBlocker keeping the computer awake while a download runs (see keepAwake). */
   private awakeBlocker: number | null = null
   /** How many downloads may run at once; the rest wait, queued (see pump). */
@@ -484,14 +507,18 @@ export class DownloadManager {
     private networks: NetworkMonitor,
     private readonly telegram: TelegramServiceApi
   ) {
-    this.initialization = Promise.all([
-      this.restorePersistedDownloads(),
-      this.limits.loaded,
-      usenetEnabled().then((on) => (this.usenetOn = on))
-    ]).then(async () => {
-      // Read after recovery, including any settings saved while the manifests were loading.
+    this.initialization = (async () => {
+      // Apply settings before restoring: restored HTTP downloads must be constructed with the
+      // configured backend/proxy/limit policy, not defaults that are replaced after restore.
       await this.configureSettings(await loadSettings())
-    })
+      await Promise.all([
+        this.restorePersistedDownloads(),
+        this.limits.loaded,
+        usenetEnabled().then((on) => (this.usenetOn = on))
+      ])
+      // Read again after recovery, including any settings saved while manifests were loading.
+      await this.configureSettings(await loadSettings())
+    })()
   }
 
   /** Takes up what the user set: how many run at once, and the limits. One running past a
@@ -537,7 +564,7 @@ export class DownloadManager {
     )
     const active = httpRuntimes.filter((runtime) => runtime.state.status === 'downloading')
     const latest = httpRuntimes.at(-1)
-    const backendUsed = latest?.backendUsed ?? null
+    const backendUsed = latest?.backendUsed ?? this.lastHttpBackendUsed
     const nativeFailure = [...httpRuntimes]
       .reverse()
       .find(
@@ -549,6 +576,7 @@ export class DownloadManager {
     }
     const fallbackReason =
       [...httpRuntimes].reverse().find((runtime) => runtime.fallbackReason)?.fallbackReason ??
+      this.lastHttpFallbackReason ??
       (this.nativeInitializationError
         ? `native initialization failed: ${this.nativeInitializationError}`
         : null)
@@ -582,8 +610,11 @@ export class DownloadManager {
   private async configureSettings(settings: AppSettings): Promise<void> {
     const previousPreferences = this.networkPreferences
     this.networkPreferences = settings.networkPreferences ?? {}
-    this.httpBackend = settings.httpBackend ?? 'typescript'
+    this.httpBackend = settings.httpBackend ?? 'rust'
     this.httpFallback = settings.httpFallback ?? true
+    this.httpSpeedLimit = settings.slowMode
+      ? (settings.slowModeSpeed ?? DEFAULT_SLOW_MODE_SPEED)
+      : settings.speedLimit
     if (this.httpBackend === 'rust') {
       const core = loadNativeCore()
       this.nativeInitializationState = core ? 'loaded' : 'not-found'
@@ -592,6 +623,7 @@ export class DownloadManager {
         this.nativeReady ??= initializeNativeCore().then(
           () => {
             this.nativeInitializationState = 'initialized'
+            this.nativeInitializationError = null
           },
           (error: unknown) => {
             this.nativeInitializationState = 'failed'
@@ -607,12 +639,11 @@ export class DownloadManager {
         }
       }
     }
-    this.rustLimitsUnsupported =
-      settings.slowMode === true ||
-      settings.speedLimit !== undefined ||
-      Object.values(settings.networkPreferences ?? {}).some(
-        (preference) => preference.speedLimit !== undefined || preference.dataLimit !== undefined
-      )
+    // The native engine enforces the global cap itself; per-network rates and data budgets need
+    // manager-side accounting (Limits.take), so those configurations fall back to TypeScript.
+    this.rustLimitsUnsupported = Object.values(settings.networkPreferences ?? {}).some(
+      (preference) => preference.speedLimit !== undefined || preference.dataLimit !== undefined
+    )
     this.downloadSchedule = settings.downloadSchedule
     this.scheduleLoaded = true
     const enrollmentChanged: DownloadRuntime[] = []
@@ -813,11 +844,51 @@ export class DownloadManager {
     }
   }
 
+  /** Resolves a download's immutable proxy choice in the main process. A selected profile must be
+   * readable and enabled; callers fail closed instead of silently connecting direct. */
+  private async resolveProxySelection(
+    selection: StartHttpDownloadRequest['proxySelection']
+  ): Promise<HttpProxyResolution | undefined> {
+    if (selection === undefined) return undefined
+    if (selection.mode === 'direct') return { ok: true, proxy: null }
+    try {
+      const profile = await resolveProxyProfile(selection.profileId)
+      return {
+        ok: true,
+        proxy: {
+          enabled: true,
+          type: profile.type,
+          host: profile.host,
+          port: profile.port,
+          ...(profile.username ? { username: profile.username } : {}),
+          ...(profile.password !== undefined ? { password: profile.password } : {}),
+          id: profile.id,
+          ...(profile.name ? { name: profile.name } : {})
+        }
+      }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  /** Proxy used by an HTTP runtime for one network: its explicit per-download decision wins,
+   * otherwise the per-network preference. Throws when an explicit profile could not be resolved. */
+  private proxyForRuntime(
+    runtime: Pick<HttpDownloadRuntime, 'proxyResolution'>,
+    networkId: string
+  ): ProxyConfig | undefined {
+    const resolution = runtime.proxyResolution
+    if (resolution === undefined) return this.networkPreferences[networkId]?.proxy
+    if (!resolution.ok) throw new Error(resolution.error)
+    return resolution.proxy ?? undefined
+  }
+
   private newHttpRuntime(
     state: HttpDownloadState,
     requestPayload: StartHttpDownloadRequest,
     file: DownloadFile,
-    blocks: HttpBlockState[]
+    blocks: HttpBlockState[],
+    proxyResolution?: HttpProxyResolution
   ): HttpDownloadRuntime {
     const target: HttpTransferTarget = {
       state,
@@ -836,7 +907,8 @@ export class DownloadManager {
         this.failDownload(runtime, message, discard, cause),
       failNetwork: (network, cause) => this.failNetwork(runtime, network, cause),
       scheduleUpdate: () => this.scheduleUpdate(runtime),
-      getProxyForInterface: (networkId) => this.networkPreferences[networkId]?.proxy,
+      getProxyForInterface: (networkId) => this.proxyForRuntime(runtime, networkId),
+      getSpeedLimitForRust: () => this.httpSpeedLimit,
       refreshLink: () => this.refreshLink(runtime)
     }
     const support = rustHttpTransferSupported(requestPayload)
@@ -849,6 +921,7 @@ export class DownloadManager {
       this.nativeReady ??= initializeNativeCore().then(
         () => {
           this.nativeInitializationState = 'initialized'
+          this.nativeInitializationError = null
         },
         (error: unknown) => {
           this.nativeInitializationState = 'failed'
@@ -859,38 +932,47 @@ export class DownloadManager {
       )
       void this.nativeReady.catch(() => undefined)
     }
-    const fallbackReasons: string[] = []
-    if (!support.supported) fallbackReasons.push(support.reason ?? 'unsupported Rust request')
-    if (!nativeAvailable)
-      fallbackReasons.push(nativeCoreStatus().error ?? 'native core unavailable')
-    else if (this.lastNativeError)
-      fallbackReasons.push(`native initialization failed: ${this.lastNativeError}`)
+    const capabilityReasons: string[] = []
+    if (!support.supported) capabilityReasons.push(support.reason ?? 'unsupported Rust request')
+    if (!nativeAvailable) {
+      capabilityReasons.push(nativeCoreStatus().error ?? 'native core unavailable')
+    } else if (this.nativeInitializationError) {
+      capabilityReasons.push(`native initialization failed: ${this.nativeInitializationError}`)
+    }
     if (this.rustLimitsUnsupported) {
-      fallbackReasons.push('Rust backend cannot enforce configured speed/data limits')
+      capabilityReasons.push('Rust backend cannot enforce per-network speed/data limits')
     }
 
     const shouldSelectRust = this.httpBackend === 'rust'
-    const canUseRust = fallbackReasons.length === 0
-    // Unsupported request/limit constraints and unavailable initialization cannot prove that the
-    // TypeScript backend would honor the same semantics, so fail closed rather than routing around
-    // the selected Rust policy. The fallback switch only governs recoverable native start failures.
-    const useRust = shouldSelectRust
-    const fallbackReason = shouldSelectRust && !canUseRust ? fallbackReasons.join('; ') : undefined
-    const unsupportedReason = shouldSelectRust && !canUseRust ? fallbackReason : undefined
-    const transfer: HttpTransfer | RustHttpTransfer = shouldSelectRust
+    const canUseRust = capabilityReasons.length === 0
+    const fallbackEnabled = this.httpFallback
+    // Capability gaps (missing native module, unsupported request option, limits the native
+    // engine cannot enforce) honor the fallback switch: TypeScript is the reference backend and
+    // enforces the same limits. With fallback off, keep Rust selected so the download fails
+    // closed with the capability reason. Routing failures are never silently switched later.
+    const useRustTransfer = shouldSelectRust && (canUseRust || !fallbackEnabled)
+    const fallbackReason =
+      shouldSelectRust && !canUseRust ? capabilityReasons.join('; ') : undefined
+    const unsupportedReason = useRustTransfer && !canUseRust ? fallbackReason : undefined
+    const transfer: HttpTransfer | RustHttpTransfer = useRustTransfer
       ? new RustHttpTransfer(target, host, unsupportedReason)
       : new HttpTransfer(target, host)
     const runtime: HttpDownloadRuntime = Object.assign(target, this.runtimeFields(), {
       kind: 'http' as const,
       transfer,
-      backendUsed: useRust ? ('rust' as const) : ('typescript' as const),
-      fallbackReason
+      backendUsed: useRustTransfer ? ('rust' as const) : ('typescript' as const),
+      fallbackReason,
+      proxyResolution
     })
-    if (useRust) {
-      runtime.transfer = new RustHttpTransfer(target, host, fallbackReason, (reason) => {
+    this.lastHttpBackendUsed = runtime.backendUsed
+    this.lastHttpFallbackReason = runtime.fallbackReason ?? null
+    if (useRustTransfer && canUseRust) {
+      runtime.transfer = new RustHttpTransfer(target, host, undefined, (reason) => {
         if (!this.httpFallback || runtime.state.status !== 'downloading') return false
         runtime.fallbackReason = reason
         runtime.backendUsed = 'typescript'
+        this.lastHttpBackendUsed = 'typescript'
+        this.lastHttpFallbackReason = reason
         this.lastNativeError = reason
         runtime.transfer = new HttpTransfer(target, host)
         runtime.transfer.reset()
@@ -1016,10 +1098,38 @@ export class DownloadManager {
     const restored: DownloadRuntime[] = []
     await Promise.all(
       entries.map(async (id) => {
-        await rm(`${this.manifestPath(id)}.tmp`, { force: true }).catch(() => {})
+        const temporaryPath = `${this.manifestPath(id)}.tmp`
         let persisted: unknown
         try {
-          persisted = JSON.parse(await readFile(this.manifestPath(id), 'utf-8'))
+          let unreadable: unknown = null
+          try {
+            persisted = JSON.parse(await readFile(this.manifestPath(id), 'utf-8'))
+          } catch (error) {
+            if (!(error instanceof SyntaxError || isNotFound(error))) throw error
+            unreadable = error
+          }
+          // A crash can leave the manifest missing, garbled or damaged into something that still
+          // parses (`{}`) while the flushed checkpoint that was about to replace it is whole. A
+          // flushed checkpoint is as good as the manifest itself. Another version's manifest is
+          // not damage, and is cleared below as it always was, checkpoint or not.
+          if (
+            unreadable !== null ||
+            !(isCurrentManifest(persisted, id) || isOtherVersion(persisted))
+          ) {
+            const checkpoint: unknown = await readFile(temporaryPath, 'utf-8')
+              .then((text) => JSON.parse(text))
+              .catch((unread: unknown) => {
+                // None left (the usual case) or one cut short: no usable checkpoint either way,
+                // so judge the manifest as it is.
+                if (isNotFound(unread) || unread instanceof SyntaxError) return undefined
+                throw unread
+              })
+            if (isCurrentManifest(checkpoint, id)) {
+              await renameWithRetry(temporaryPath, this.manifestPath(id))
+              persisted = checkpoint
+            } else if (unreadable !== null) throw unreadable
+          }
+          await rm(temporaryPath, { force: true }).catch(() => {})
         } catch (error) {
           if (!isNotFound(error)) reportFailure('restore', error)
           // No manifest, or a garbled one: nothing can bring it back. Any other read error (a
@@ -1121,6 +1231,9 @@ export class DownloadManager {
       // Kept as it is, to be moved on the next launch.
       return
     }
+    // A completed download restored after a crash between publication and history saving may
+    // still carry a backend checkpoint beside the published file.
+    await runtime.transfer.published?.()
     this.runtimes.delete(runtime.state.id)
     this.pausedInSession.delete(runtime.state.id)
     await this.removePersistedDownload(runtime, false)
@@ -1155,12 +1268,10 @@ export class DownloadManager {
       persisted.requestPayload.kind === 'http' && typeof persisted.browser === 'string'
         ? { ...persisted.requestPayload, browser: unsealBrowser(persisted.browser) }
         : persisted.requestPayload
-    // Explicit proxy choices cannot yet be honored. Keep the manifest/staging data untouched
-    // rather than restoring it with a different route; legacy requests without a choice retain
-    // the existing per-network proxy behavior.
-    if (requestPayload.kind === 'http' && requestPayload.proxySelection !== undefined) {
-      throw new Error('This saved download has an explicit proxy choice this version cannot honor.')
-    }
+    const proxyResolution =
+      requestPayload.kind === 'http'
+        ? await this.resolveProxySelection(requestPayload.proxySelection)
+        : undefined
     const saved: SavedBlocks = { progress: persisted.progress, complete: persisted.complete }
     let state: DownloadState
     let runtime: DownloadRuntime
@@ -1240,7 +1351,8 @@ export class DownloadManager {
         state,
         requestPayload,
         new DownloadFile(persisted.partialPath),
-        blocks
+        blocks,
+        proxyResolution
       )
     } else if (persisted.state.kind === 'telegram' && requestPayload.kind === 'telegram') {
       const old = persisted.state
@@ -1302,6 +1414,7 @@ export class DownloadManager {
         state.status = 'error'
         state.error = 'The partial download file is missing. Remove this download and start again.'
         state.resumable = false
+        await runtime.transfer.discardCheckpoint?.()
         reportFailure('restore', sizeError ?? state.error)
       } else {
         for (const unit of units) {
@@ -1324,6 +1437,19 @@ export class DownloadManager {
       state.queuedAt = persisted.state.queuedAt ?? state.startedAt
     }
 
+    // A saved download whose explicit proxy profile is missing, disabled or undecryptable stays
+    // visible and resumable, but must not start on another route. Resume re-resolves the profile.
+    if (
+      runtime.kind === 'http' &&
+      proxyResolution &&
+      !proxyResolution.ok &&
+      state.status !== 'completed'
+    ) {
+      state.status = 'error'
+      state.error = proxyResolution.error
+      state.resumable = true
+      state.queuedAt = undefined
+    }
     runtime.publicationPath = persisted.publicationPath
     runtime.publicationIdentity = persisted.publicationIdentity
     // A resumed download's last minute starts when it does, not where it stopped before the
@@ -1370,11 +1496,6 @@ export class DownloadManager {
 
   async start(requestPayload: StartDownloadRequest): Promise<string> {
     await this.initialization
-    // Proxy selection is only a renderer-side type proposal in this phase. Refuse explicit
-    // selections rather than silently applying legacy per-network routing or connecting direct.
-    if (requestPayload.kind === 'http' && requestPayload.proxySelection !== undefined) {
-      throw new Error('Explicit per-download proxy selection is not available yet.')
-    }
     if (requestPayload.kind === 'http' && requestPayload.requestedUrl !== undefined) {
       requestPayload = { ...requestPayload, requestedUrl: webLink(requestPayload.requestedUrl) }
     }
@@ -1382,6 +1503,11 @@ export class DownloadManager {
       const browser = browserContextFrom(requestPayload.browser)
       if (!browser) throw new Error('The browser’s details for this download couldn’t be read.')
       requestPayload = { ...requestPayload, browser }
+    }
+    let proxyResolution: HttpProxyResolution | undefined
+    if (requestPayload.kind === 'http' && requestPayload.proxySelection !== undefined) {
+      proxyResolution = await this.resolveProxySelection(requestPayload.proxySelection)
+      if (proxyResolution && !proxyResolution.ok) throw new Error(proxyResolution.error)
     }
 
     const available = await this.networks.refresh()
@@ -1536,7 +1662,8 @@ export class DownloadManager {
         state,
         requestPayload,
         new DownloadFile(`${destinationPath}.plexo`),
-        blocks
+        blocks,
+        proxyResolution
       )
     }
     // Decided only now: other starts may have taken the room while this one was set up.
@@ -1812,12 +1939,15 @@ export class DownloadManager {
     if (given?.force) {
       runtime.requestPayload.etag = probe.etag
       runtime.requestPayload.lastModified = probe.lastModified
-      runtime.transfer.resetAcceptedVersion()
       if (splittable(runtime.requestPayload)) {
         rewindBlocks(runtime.blocks, FORCE_RELINK_REWIND_BLOCKS)
         recomputeAggregates(runtime.state, runtime.blocks)
       }
     }
+    // Tell the active backend that its source changed. Normal relinks were byte-verified above,
+    // so native checkpoints can adopt the new URL/validators; forced relinks must drop theirs
+    // because manager blocks were rewound.
+    runtime.transfer.relinkChanged?.(given?.force === true)
     await this.persistNow(runtime)
     if (given?.force) this.pushUpdate(runtime)
     return probe.finalUrl
@@ -1838,7 +1968,7 @@ export class DownloadManager {
     const connection = new StreamConnection(() => network, {
       timeoutMs: testKnobs.stallTimeoutMs,
       connectTimeoutMs: testKnobs.connectTimeoutMs,
-      proxy: () => this.networkPreferences[network.id]?.proxy
+      proxy: () => this.proxyForRuntime(runtime, network.id)
     })
     try {
       return await compareSamples(runtime, url, browser, connection)
@@ -1938,6 +2068,20 @@ export class DownloadManager {
       (runtime.state.status !== 'paused' && runtime.state.status !== 'error')
     )
       return
+    // Re-resolve an explicit proxy profile on resume: the user may have re-enabled it after a
+    // failed restore, or edited its endpoint. Missing/disabled still fails closed, not direct.
+    if (runtime.kind === 'http' && runtime.requestPayload.proxySelection !== undefined) {
+      const resolution = await this.resolveProxySelection(runtime.requestPayload.proxySelection)
+      runtime.proxyResolution = resolution
+      if (resolution && !resolution.ok) {
+        runtime.state.status = 'error'
+        runtime.state.error = resolution.error
+        runtime.state.resumable = true
+        this.pushUpdate(runtime)
+        await this.persistNow(runtime)
+        return
+      }
+    }
     const { networks } = runtime.state
     // Switched back on, then off again while the paused run wound down: it stays paused.
     if (byNetwork && !networks.some((network) => network.enabled)) return
@@ -2551,6 +2695,8 @@ export class DownloadManager {
       )
       runtime.state.destinationPath = publishedPath
       runtime.state.fileName = basename(publishedPath)
+      // Publication succeeded, so no retry needs the backend checkpoint beside the file anymore.
+      await runtime.transfer.published?.()
       if (runtime.kind === 'nzb') {
         postProcessing = true
         await this.postProcess(runtime)
@@ -2598,7 +2744,13 @@ export class DownloadManager {
   /** Stops the current run: every stream, and the run's own wait. */
   private stopRun(runtime: DownloadRuntime): void {
     runtime.stop.abort()
-    runtime.transfer.abort(runtime.state.status === 'paused' ? 'pause' : 'cancel')
+    // A resumable error keeps the backend's checkpoint (Rust metadata, staging bytes). Only a
+    // pause or a discardable failure may stop with "pause"; cancellation and discarded failures
+    // stop with "cancel" so backend-owned progress is removed.
+    const keepCheckpoint =
+      runtime.state.status === 'paused' ||
+      (runtime.state.status === 'error' && runtime.state.resumable !== false)
+    runtime.transfer.abort(keepCheckpoint ? 'pause' : 'cancel')
     if (runtime.kind === 'nzb') runtime.postProcessing?.abort()
   }
 
@@ -2961,8 +3113,10 @@ export class DownloadManager {
           await runtime.file.sync()
         }
         await ensureDirectory(dir)
-        await writeFile(temporaryPath, JSON.stringify(persisted), 'utf-8')
-        await rename(temporaryPath, path)
+        // Flushed before it replaces the manifest: without the flush a crash or power cut soon
+        // after the rename can leave manifest.json holding zeros on NTFS.
+        await writeDurably(temporaryPath, JSON.stringify(persisted))
+        await renameWithRetry(temporaryPath, path)
       })
     runtime.persistenceChain = operation.then(
       () => {

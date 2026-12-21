@@ -11,7 +11,6 @@ plexo-storage = { path = "../plexo-storage" }
 plexo-scheduler = { path = "../plexo-scheduler" }
 base64.workspace = true
 bytes.workspace = true
-futures-util.workspace = true
 hex.workspace = true
 http.workspace = true
 http-body-util.workspace = true
@@ -23,7 +22,6 @@ rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true

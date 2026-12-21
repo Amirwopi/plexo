@@ -137,6 +137,13 @@ export class TorrentTransfer implements Transfer {
     return this.ended ? [this.ended] : []
   }
 
+  /** Torrents keep no backend checkpoint beside the published file. */
+  // eslint-disable-next-line @typescript-eslint/no-empty-function
+  published(): void {}
+
+  // eslint-disable-next-line @typescript-eslint/no-empty-function
+  discardCheckpoint(): void {}
+
   abort(): void {
     this.closeClient?.()
   }

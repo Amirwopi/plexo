@@ -1,19 +1,21 @@
-import { stat, statfs } from 'node:fs/promises'
+import { stat, statfs, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
+  app,
+  BrowserWindow,
   clipboard,
   dialog,
   ipcMain,
   nativeTheme,
   powerMonitor,
   shell,
-  type BrowserWindow,
   type IpcMainInvokeEvent
 } from 'electron'
 import { reportFailure, reportingAvailability, setReporting } from '../reporting'
 import { IpcChannels } from '../../shared/ipc-channels'
 import type { IpcContract } from '../../shared/ipc-contract'
+import type { DebugExportResult } from '../../shared/debug'
 import {
   DEFAULT_SLOW_MODE_SPEED,
   DOWNLOADS_AT_ONCE,
@@ -21,8 +23,18 @@ import {
   type ThemeSource
 } from '../../shared/types'
 import { DownloadManager } from '../download/downloadManager'
-import { isAuthorizedIpcFrame } from './authorization'
+import { isAuthorizedIpcFrameForAny, type TrustedIpcTarget } from './authorization'
 import { is } from '@electron-toolkit/utils'
+import {
+  buildDebugSnapshot,
+  clearDebugLogs,
+  logRendererDebug,
+  requestDebugDiagnosticsRefresh,
+  setDebugDiagnosticsProvider,
+  summarizeDownloads,
+  writeDebugLog
+} from '../debug/service'
+import { debugRendererUrl, getDebugWindow, openDebugWindow } from '../debug/window'
 import { getDefaultDownloadsDir, getHomeDir } from '../download/paths'
 import { listHistory } from '../download/history'
 import { probeUrl } from '../download/probe'
@@ -80,6 +92,37 @@ async function openNetworkSettings(): Promise<void> {
  * compile error instead of a silent runtime mismatch. */
 let trustedWindow: () => BrowserWindow | null = () => null
 
+/** The URL the primary window is loaded from, as the IPC sender check expects it. */
+function primaryRendererUrl(): string {
+  return is.dev && process.env['ELECTRON_RENDERER_URL']
+    ? process.env['ELECTRON_RENDERER_URL']
+    : pathToFileURL(join(__dirname, '../renderer/index.html')).href
+}
+
+/** Debug endpoints the debug window itself may call, in addition to the primary window. Every
+ * other channel (downloads, settings, dialogs, proxy profiles, Telegram, Usenet) stays
+ * primary-window only, so the extra window can never drive the rest of the app's IPC surface. */
+const DEBUG_WINDOW_CHANNELS: ReadonlySet<keyof IpcContract> = new Set<keyof IpcContract>([
+  'openDebugWindow',
+  'getDebugSnapshot',
+  'clearDebugLogs',
+  'exportDebugLogs',
+  'copyDebugText',
+  'logDebugRenderer'
+])
+
+/** Primary window's main frame, plus the live debug window's main frame for debug-only channels.
+ * Each window is checked against its own exact URL; arbitrary windows or subframes never match. */
+function isTrustedIpcSender(event: IpcMainInvokeEvent, channel: keyof IpcContract): boolean {
+  const targets: TrustedIpcTarget[] = [
+    { window: trustedWindow(), trustedUrl: primaryRendererUrl() }
+  ]
+  if (DEBUG_WINDOW_CHANNELS.has(channel)) {
+    targets.push({ window: getDebugWindow(), trustedUrl: debugRendererUrl() })
+  }
+  return isAuthorizedIpcFrameForAny(event, targets)
+}
+
 function handle<K extends keyof IpcContract>(
   channel: K,
   listener: (
@@ -89,13 +132,7 @@ function handle<K extends keyof IpcContract>(
 ): void {
   ipcMain.handle(IpcChannels[channel], async (event, ...args: IpcContract[K]['args']) => {
     try {
-      const window = trustedWindow()
-      const trustedUrl =
-        is.dev && process.env['ELECTRON_RENDERER_URL']
-          ? process.env['ELECTRON_RENDERER_URL']
-          : pathToFileURL(join(__dirname, '../renderer/index.html')).href
-      if (!trustedUrl || !isAuthorizedIpcFrame(event, window, trustedUrl))
-        throw new Error('Untrusted IPC sender.')
+      if (!isTrustedIpcSender(event, channel)) throw new Error('Untrusted IPC sender.')
       return await listener(event, ...args)
     } catch (error) {
       // Avoid telemetry of raw IPC errors; malformed renderer data can contain user secrets.
@@ -104,16 +141,19 @@ function handle<K extends keyof IpcContract>(
         channel === 'saveProxyProfile' ||
         channel === 'deleteProxyProfile' ||
         channel === 'validateProxyProfile'
-      reportFailure(
-        channel,
-        proxyOperation
-          ? new Error('Proxy profile operation failed.')
-          : new Error(
-              error instanceof Error
-                ? error.message.replace(/password[^\n]*/gi, 'password [redacted]')
-                : 'IPC request failed'
-            )
+      const cause = new Error(
+        error instanceof Error
+          ? error.message.replace(/password[^\n]*/gi, 'password [redacted]')
+          : 'IPC request failed'
       )
+      // The debug buffer sanitizes and redacts on insert, so raw errors are safe to record there.
+      writeDebugLog({
+        level: 'error',
+        scope: 'ipc',
+        message: `IPC ${channel} failed`,
+        data: { channel, error: proxyOperation ? 'Proxy profile operation failed.' : error }
+      })
+      reportFailure(channel, proxyOperation ? new Error('Proxy profile operation failed.') : cause)
       throw error
     }
   })
@@ -161,6 +201,16 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
     console.error('[plexo] telegram restore', error)
   })
   const manager = new DownloadManager(getWindow, networks, telegram)
+  // Everything the Advanced Debug window's overview needs, gathered per snapshot. Settings go
+  // through settingsForWindow (which strips proxy passwords) before the debug service sanitizes
+  // them again; proxy profiles come from the renderer-safe listing.
+  setDebugDiagnosticsProvider({
+    httpDiagnostics: () => manager.httpDiagnostics(),
+    downloads: async () =>
+      summarizeDownloads(await manager.listDownloads(), manager.activeDownloadCount()),
+    proxyProfiles: () => listProxyProfiles(),
+    settings: async () => settingsForWindow(await loadSettings())
+  })
   // Waking from sleep, the networks may have changed without a poll in between to see it.
   powerMonitor.on('resume', () => {
     manager.systemResumed()
@@ -182,8 +232,15 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
 
   let privacyRevision = 0
   handle('listProxyProfiles', async () => listProxyProfiles())
-  handle('saveProxyProfile', async (_event, profile) => saveProxyProfile(profile))
-  handle('deleteProxyProfile', async (_event, id) => deleteProxyProfile(id))
+  handle('saveProxyProfile', async (_event, profile) => {
+    const saved = await saveProxyProfile(profile)
+    requestDebugDiagnosticsRefresh()
+    return saved
+  })
+  handle('deleteProxyProfile', async (_event, id) => {
+    await deleteProxyProfile(id)
+    requestDebugDiagnosticsRefresh()
+  })
   handle('validateProxyProfile', async (_event, profile) => validateProxyProfileInput(profile))
 
   handle('updateSettings', async (_event, patch) => {
@@ -200,16 +257,19 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
     if (revision !== undefined && Object.keys(patch).length === 1) return
     // Read back rather than taken from the patch: what was saved is what passed the checks.
     await manager.applySettings(await loadSettings())
+    requestDebugDiagnosticsRefresh()
   })
 
   // Answered via sendSync from the preload, which blocks the page until returnValue is set — so a
   // throw here must still reply (with no saved values) rather than leave the window never showing.
   ipcMain.on(IpcChannels.getInitialState, async (event) => {
-    const trustedUrl =
-      is.dev && process.env['ELECTRON_RENDERER_URL']
-        ? process.env['ELECTRON_RENDERER_URL']
-        : pathToFileURL(join(__dirname, '../renderer/index.html')).href
-    if (!isAuthorizedIpcFrame(event, trustedWindow(), trustedUrl)) {
+    // Both the primary window and the debug window run the shared preload, which reads the initial
+    // state synchronously; each is checked against its own exact URL and live webContents.
+    const authorized = isAuthorizedIpcFrameForAny(event, [
+      { window: trustedWindow(), trustedUrl: primaryRendererUrl() },
+      { window: getDebugWindow(), trustedUrl: debugRendererUrl() }
+    ])
+    if (!authorized) {
       event.returnValue = undefined
       return
     }
@@ -231,7 +291,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
       event.returnValue = {
         v1ErrorReporting: settings.v1ErrorReporting,
         reportingAvailability: reportingAvailability(),
-        httpBackend: settings.httpBackend ?? 'typescript',
+        httpBackend: settings.httpBackend ?? 'rust',
         httpFallback: settings.httpFallback ?? true,
         downloadSchedule: settings.downloadSchedule,
         homeDir: getHomeDir(),
@@ -255,7 +315,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
       // No getPath() here — it may be what threw. An empty destination just keeps Start disabled.
       event.returnValue = {
         reportingAvailability: 'unconfigured',
-        httpBackend: 'typescript',
+        httpBackend: 'rust',
         httpFallback: true,
         homeDir: '',
         downloadsDir: '',
@@ -424,6 +484,40 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
   })
   handle('telegramListMedia', async (_event, offsetId, limit) => {
     return telegram.listMediaPage(offsetId, limit)
+  })
+
+  // Advanced Debug window: usable from the primary window and, for these channels only, from the
+  // debug window itself (never from any other window or subframe).
+  handle('openDebugWindow', () => {
+    openDebugWindow()
+  })
+  handle('getDebugSnapshot', () => buildDebugSnapshot())
+  handle('clearDebugLogs', () => clearDebugLogs())
+  handle('exportDebugLogs', async (event): Promise<DebugExportResult> => {
+    const snapshot = await buildDebugSnapshot()
+    const owner = BrowserWindow.fromWebContents(event.sender) ?? getDebugWindow() ?? trustedWindow()
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const options: Electron.SaveDialogOptions = {
+      title: 'Export Debug Logs',
+      defaultPath: join(app.getPath('downloads'), `plexo-debug-${stamp}.json`),
+      filters: [{ name: 'JSON', extensions: ['json'] }]
+    }
+    const result = owner
+      ? await dialog.showSaveDialog(owner, options)
+      : await dialog.showSaveDialog(options)
+    if (result.canceled || !result.filePath) return { saved: false }
+    await writeFile(result.filePath, JSON.stringify(snapshot, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600
+    })
+    return { saved: true, filePath: result.filePath }
+  })
+  handle('copyDebugText', (_event, text) => {
+    if (typeof text !== 'string') throw new Error('Invalid debug text.')
+    clipboard.writeText(text.slice(0, 5_000_000))
+  })
+  handle('logDebugRenderer', (_event, entry) => {
+    logRendererDebug(entry)
   })
 
   return manager

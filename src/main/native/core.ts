@@ -54,6 +54,18 @@ export interface NativeNetworkConfig {
   proxy?: NativeProxyConfig
 }
 
+/** Manager-verified probe result; avoids a second request for single-use/presigned links. */
+export interface NativeProbeResult {
+  finalUrl: string
+  supportsRanges: boolean
+  totalBytes?: number
+  suggestedFileName?: string
+  contentType?: string
+  etag?: string
+  lastModified?: string
+  status?: number
+}
+
 export interface NativeDownloadRequest {
   url: string
   requestedUrl?: string
@@ -63,6 +75,13 @@ export interface NativeDownloadRequest {
   maxConnections?: number
   networks?: NativeNetworkConfig[]
   streamsPerNetwork?: number
+  /** Upper bound for planned blocks; mirrors the manager's chunk grid so block snapshots align. */
+  blockSizeBytes?: number
+  /** Slow-connection refresh: wait for warmup, observe for slowForMs, then retry the block. */
+  slowWarmupMs?: number
+  slowForMs?: number
+  /** Busy-server grace window; past it, 429/503 refusals exhaust the retry budget. */
+  serverBusyForMs?: number
   speedLimitBytesPerSec?: number
   browser?: NativeBrowserContext
   headers?: NativeHeaderPair[]
@@ -72,10 +91,12 @@ export interface NativeDownloadRequest {
   retryBaseMs?: number
   maxRedirects?: number
   resume?: boolean
+  verifiedRelink?: boolean
   expectedSha256?: string
   finalize?: boolean
   metadataPath?: string
   checkpointIntervalMs?: number
+  probe?: NativeProbeResult
 }
 
 export interface NativeSegmentState {
@@ -145,6 +166,7 @@ export interface NativeCore {
   pauseHttpDownload(operationId: string): Promise<void>
   resumeHttpDownload(operationId: string): Promise<string>
   cancelHttpDownload(operationId: string): Promise<void>
+  updateHttpDownloadSpeedLimit(operationId: string, speedLimitBytesPerSec?: number): Promise<void>
   shutdown(): Promise<void>
 }
 
@@ -299,18 +321,54 @@ export function validateNativeDownloadRequest(request: NativeDownloadRequest): v
     if (
       !Number.isInteger(request.maxConnections) ||
       request.maxConnections < 1 ||
-      request.maxConnections > 16
+      request.maxConnections > 64
     ) {
-      throw new RangeError('maxConnections must be an integer from 1 through 16')
+      throw new RangeError('maxConnections must be an integer from 1 through 64')
     }
   }
   if (request.streamsPerNetwork !== undefined) {
     if (
       !Number.isInteger(request.streamsPerNetwork) ||
       request.streamsPerNetwork < 1 ||
-      request.streamsPerNetwork > 16
+      request.streamsPerNetwork > 32
     ) {
-      throw new RangeError('streamsPerNetwork must be an integer from 1 through 16')
+      throw new RangeError('streamsPerNetwork must be an integer from 1 through 32')
+    }
+  }
+  if (request.verifiedRelink !== undefined && typeof request.verifiedRelink !== 'boolean') {
+    throw new TypeError('verifiedRelink must be a boolean')
+  }
+  if (request.blockSizeBytes !== undefined) {
+    if (
+      !Number.isInteger(request.blockSizeBytes) ||
+      request.blockSizeBytes < 1 ||
+      request.blockSizeBytes > 1_073_741_824
+    ) {
+      throw new RangeError('blockSizeBytes must be an integer from 1 byte through 1 GiB')
+    }
+  }
+  for (const [name, value] of [
+    ['slowWarmupMs', request.slowWarmupMs],
+    ['slowForMs', request.slowForMs],
+    ['serverBusyForMs', request.serverBusyForMs]
+  ] as const) {
+    if (value !== undefined && (!Number.isInteger(value) || value < 1 || value > 600_000)) {
+      throw new RangeError(`${name} must be an integer from 1 through 600000`)
+    }
+  }
+  if (request.probe !== undefined) {
+    const probe = request.probe
+    if (
+      !probe ||
+      typeof probe !== 'object' ||
+      typeof probe.finalUrl !== 'string' ||
+      probe.finalUrl.length === 0 ||
+      probe.finalUrl.length > 16_384 ||
+      typeof probe.supportsRanges !== 'boolean' ||
+      (probe.totalBytes !== undefined &&
+        (!Number.isSafeInteger(probe.totalBytes) || probe.totalBytes < 0))
+    ) {
+      throw new TypeError('probe must describe a valid probed resource')
     }
   }
   if (request.speedLimitBytesPerSec !== undefined) {
@@ -418,6 +476,27 @@ export async function cancelNativeHttpDownload(operationId: string): Promise<voi
     throw new Error(nativeLoadStatus.error ?? 'Plexo native core is unavailable')
   }
   return core.cancelHttpDownload(assertOperationId(operationId, 'operationId'))
+}
+
+/** Changes the live speed limit (bytes/s; undefined removes the limit) of a native download. */
+export async function updateNativeHttpDownloadSpeedLimit(
+  operationId: string,
+  speedLimitBytesPerSec?: number
+): Promise<void> {
+  if (
+    speedLimitBytesPerSec !== undefined &&
+    (!Number.isFinite(speedLimitBytesPerSec) || speedLimitBytesPerSec <= 0)
+  ) {
+    throw new RangeError('speedLimitBytesPerSec must be a positive finite number')
+  }
+  const core = loadNativeCore()
+  if (!core) {
+    throw new Error(nativeLoadStatus.error ?? 'Plexo native core is unavailable')
+  }
+  return core.updateHttpDownloadSpeedLimit(
+    assertOperationId(operationId, 'operationId'),
+    speedLimitBytesPerSec
+  )
 }
 
 export async function nativeEngineInfo(): Promise<NativeEngineInfo> {

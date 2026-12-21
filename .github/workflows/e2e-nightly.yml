@@ -26,16 +26,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
+          cache: pnpm
 
       - name: Install dependencies
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       - name: Build
-        run: npm run build:app
+        run: pnpm run build:app
 
       # The @disk tests mount small tmpfs volumes, which needs passwordless sudo (GitHub's
       # Linux runners have it); elsewhere they skip themselves.
@@ -43,18 +46,18 @@ jobs:
       # race the next parallel launch and fail before the application starts.
       - name: Full suite (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -noreset" npx playwright test
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -noreset" pnpm exec playwright test
         env:
           PLEXO_E2E_SKIP_BUILD: '1'
 
       - name: Full suite (Windows)
         if: runner.os == 'Windows'
-        run: npx playwright test
+        run: pnpm exec playwright test
         env:
           PLEXO_E2E_SKIP_BUILD: '1'
 
       - name: Race-prone tests, repeated
-        run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -noreset" ' || '' }}npx playwright test e2e/lifecycle.spec.ts e2e/recovery.spec.ts --repeat-each=10
+        run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -noreset" ' || '' }}pnpm exec playwright test e2e/lifecycle.spec.ts e2e/recovery.spec.ts --repeat-each=10
         env:
           PLEXO_E2E_SKIP_BUILD: '1'
 

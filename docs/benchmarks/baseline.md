@@ -19,7 +19,7 @@ The E2E fixture `e2e/origin.ts` serves deterministic files and records requests;
 
 ## Local sample (existing TypeScript backend)
 
-Command: `npx playwright test e2e/baseline.spec.ts --workers=1`, followed by three repeats with `--repeat-each=3`. Global setup built the app and native module. Five sequential samples are reported; they do not capture WAN variability.
+Command: `pnpm exec playwright test e2e/baseline.spec.ts --workers=1`, followed by three repeats with `--repeat-each=3`. Global setup built the app and native module. Five sequential samples are reported; they do not capture WAN variability.
 
 | Field                                       |                                                                            Observed value |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------: |

@@ -6,9 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-plexo-scheduler = { path = "../plexo-scheduler" }
 plexo-http = { path = "../plexo-http" }
 plexo-network = { path = "../plexo-network" }
-serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

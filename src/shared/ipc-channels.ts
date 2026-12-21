@@ -59,5 +59,12 @@ export const IpcChannels = {
   usenetServer: 'usenet:server',
   saveUsenetServer: 'usenet:save-server',
   saveUsenetBackup: 'usenet:save-backup',
-  testUsenetServer: 'usenet:test-server'
+  testUsenetServer: 'usenet:test-server',
+  openDebugWindow: 'debug:open-window',
+  getDebugSnapshot: 'debug:get-snapshot',
+  clearDebugLogs: 'debug:clear-logs',
+  exportDebugLogs: 'debug:export-logs',
+  copyDebugText: 'debug:copy-text',
+  logDebugRenderer: 'debug:log-renderer',
+  debugEvent: 'debug:event'
 } as const

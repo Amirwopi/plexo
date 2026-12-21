@@ -4,8 +4,62 @@ import type { ProxyConfig } from '../../shared/types'
 import { connectFrom } from './deviceBinding'
 
 const PROXY_CONNECT_TIMEOUT_MS = 15_000
+const MAX_HTTP_HEADER_BYTES = 16 * 1024
 
 const abortError = (): DOMException => new DOMException('Aborted', 'AbortError')
+
+/** URL.hostname brackets IPv6 literals; sockets and isIP expect the bare address. */
+function stripIpv6Brackets(host: string): string {
+  return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
+}
+
+/** Formats `host:port` for an HTTP CONNECT request line and Host header (authority-form). */
+function formatAuthority(host: string, port: number): string {
+  const bare = stripIpv6Brackets(host)
+  return `${bare.includes(':') ? `[${bare}]` : bare}:${port}`
+}
+
+/** Converts a numeric IPv6 literal (already accepted by net.isIP) to 16 bytes for SOCKS5. */
+function ipv6ToBuffer(address: string): Buffer {
+  if (address.includes('%')) {
+    throw new Error('IPv6 zone identifiers are not supported through SOCKS5')
+  }
+  let text = address
+  const lastColon = text.lastIndexOf(':')
+  const tail = text.slice(lastColon + 1)
+  if (tail.includes('.')) {
+    const parts = tail.split('.').map(Number)
+    if (
+      parts.length !== 4 ||
+      parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)
+    ) {
+      throw new Error(`Invalid IPv6 address: ${address}`)
+    }
+    const high = ((parts[0] << 8) | parts[1]).toString(16)
+    const low = ((parts[2] << 8) | parts[3]).toString(16)
+    text = `${text.slice(0, lastColon + 1)}${high}:${low}`
+  }
+  const compression = text.indexOf('::')
+  const leftText = compression === -1 ? text : text.slice(0, compression)
+  const rightText = compression === -1 ? '' : text.slice(compression + 2)
+  const left = leftText ? leftText.split(':') : []
+  const right = rightText ? rightText.split(':') : []
+  const groups =
+    compression === -1
+      ? left
+      : [...left, ...Array<string>(8 - left.length - right.length).fill('0'), ...right]
+  if (groups.length !== 8) {
+    throw new Error(`Invalid IPv6 address: ${address}`)
+  }
+  const bytes = Buffer.alloc(16)
+  for (let i = 0; i < groups.length; i++) {
+    if (!/^[0-9a-f]{1,4}$/i.test(groups[i])) {
+      throw new Error(`Invalid IPv6 address: ${address}`)
+    }
+    bytes.writeUInt16BE(parseInt(groups[i], 16), i * 2)
+  }
+  return bytes
+}
 
 /** Reads exactly `length` bytes from a socket, or rejects on error, close, timeout, or abort. */
 function readExactBytes(
@@ -70,6 +124,9 @@ function readExactBytes(
       socket.destroy()
       return reject(abortError())
     }
+    if (socket.destroyed) {
+      return reject(new Error('Proxy connection closed unexpectedly'))
+    }
     signal?.addEventListener('abort', onAbort, { once: true })
 
     socket.on('readable', onReadable)
@@ -103,14 +160,29 @@ function readHttpHeaders(
         const delimiterIndex = buffer.indexOf('\r\n\r\n')
         if (delimiterIndex !== -1) {
           cleanup()
+          if (delimiterIndex > MAX_HTTP_HEADER_BYTES) {
+            socket.destroy()
+            reject(new Error('Proxy CONNECT failed: response headers too large'))
+            return
+          }
           const headerText = buffer.subarray(0, delimiterIndex).toString('utf-8')
+          const statusMatch = /^HTTP\/\d\.\d[ \t]+(\d{3})(?:[ \t]|$)/i.exec(headerText)
+          if (!statusMatch) {
+            socket.destroy()
+            reject(new Error('Proxy CONNECT failed: malformed response status line'))
+            return
+          }
           const remainder = buffer.subarray(delimiterIndex + 4)
           if (remainder.length > 0) {
             socket.unshift(remainder)
           }
-          const statusMatch = /^HTTP\/\d\.\d\s+(\d+)/i.exec(headerText)
-          const status = statusMatch ? parseInt(statusMatch[1], 10) : 0
-          resolve({ headers: headerText, status })
+          resolve({ headers: headerText, status: parseInt(statusMatch[1], 10) })
+          return
+        }
+        if (buffer.length > MAX_HTTP_HEADER_BYTES) {
+          cleanup()
+          socket.destroy()
+          reject(new Error('Proxy CONNECT failed: response headers too large'))
           return
         }
       }
@@ -142,6 +214,9 @@ function readHttpHeaders(
       socket.destroy()
       return reject(abortError())
     }
+    if (socket.destroyed) {
+      return reject(new Error('Proxy connection closed while reading response headers'))
+    }
     signal?.addEventListener('abort', onAbort, { once: true })
 
     socket.on('readable', onReadable)
@@ -162,15 +237,18 @@ async function connectHttpTunnel(
 ): Promise<Socket | TLSSocket> {
   if (signal?.aborted) throw abortError()
   const isHttpsProxy = proxy.type === 'https'
+  const proxyHost = stripIpv6Brackets(proxy.host)
+  const authority = formatAuthority(targetHost, targetPort)
 
   // 1. Connect TCP socket bound to interface
-  const rawSocket: Socket = connectFrom(localAddress, proxy.host, proxy.port, device)
+  const rawSocket: Socket = connectFrom(localAddress, proxyHost, proxy.port, device)
 
   await new Promise<void>((resolve, reject) => {
     const cleanup = (): void => {
       rawSocket.off('connect', onConnect)
       rawSocket.off('error', onError)
       rawSocket.off('timeout', onTimeout)
+      rawSocket.off('close', onClose)
       signal?.removeEventListener('abort', onAbort)
     }
     const onConnect = (): void => {
@@ -187,6 +265,10 @@ async function connectHttpTunnel(
       rawSocket.destroy()
       reject(new Error(`Connecting to proxy ${proxy.host}:${proxy.port} timed out`))
     }
+    const onClose = (): void => {
+      cleanup()
+      reject(new Error(`Proxy connection to ${proxy.host}:${proxy.port} closed before connecting`))
+    }
     const onAbort = (): void => {
       cleanup()
       rawSocket.destroy()
@@ -202,6 +284,7 @@ async function connectHttpTunnel(
     rawSocket.once('connect', onConnect)
     rawSocket.once('error', onError)
     rawSocket.once('timeout', onTimeout)
+    rawSocket.once('close', onClose)
     rawSocket.setTimeout(PROXY_CONNECT_TIMEOUT_MS)
   })
 
@@ -209,59 +292,66 @@ async function connectHttpTunnel(
   let proxySocket: Socket | TLSSocket = rawSocket
   if (isHttpsProxy) {
     proxySocket = await new Promise<TLSSocket>((resolve, reject) => {
-      const tls = tlsConnect({
-        socket: rawSocket,
-        servername: isIP(proxy.host) ? undefined : proxy.host
-      })
+      let tls: TLSSocket
+      try {
+        tls = tlsConnect({
+          socket: rawSocket,
+          servername: isIP(proxyHost) ? undefined : proxyHost
+        })
+      } catch (error) {
+        rawSocket.destroy()
+        reject(error)
+        return
+      }
+      rawSocket.setTimeout(0)
       const cleanup = (): void => {
         tls.off('secureConnect', onSecure)
         tls.off('error', onError)
         tls.off('timeout', onTimeout)
+        tls.off('close', onClose)
         signal?.removeEventListener('abort', onAbort)
+      }
+      const fail = (error: Error): void => {
+        cleanup()
+        tls.destroy()
+        rawSocket.destroy()
+        reject(error)
       }
       const onSecure = (): void => {
         cleanup()
         resolve(tls)
       }
-      const onError = (err: Error): void => {
-        cleanup()
-        tls.destroy()
-        rawSocket.destroy()
-        reject(err)
-      }
+      const onError = (err: Error): void => fail(err)
       const onTimeout = (): void => {
-        cleanup()
-        tls.destroy()
-        rawSocket.destroy()
-        reject(new Error(`TLS handshake to proxy ${proxy.host}:${proxy.port} timed out`))
+        fail(new Error(`TLS handshake to proxy ${proxy.host}:${proxy.port} timed out`))
       }
-      const onAbort = (): void => {
-        cleanup()
-        tls.destroy()
-        rawSocket.destroy()
-        reject(abortError())
+      const onClose = (): void => {
+        fail(
+          new Error(`TLS connection to proxy ${proxy.host}:${proxy.port} closed during handshake`)
+        )
       }
+      const onAbort = (): void => fail(abortError())
 
-      if (signal?.aborted) {
-        tls.destroy()
-        rawSocket.destroy()
-        return reject(abortError())
-      }
+      if (signal?.aborted) return fail(abortError())
       signal?.addEventListener('abort', onAbort, { once: true })
 
       tls.once('secureConnect', onSecure)
       tls.once('error', onError)
       tls.once('timeout', onTimeout)
+      tls.once('close', onClose)
       tls.setTimeout(PROXY_CONNECT_TIMEOUT_MS)
     })
+    rawSocket.setTimeout(0)
   }
 
   proxySocket.setTimeout(PROXY_CONNECT_TIMEOUT_MS)
 
   // 3. Send HTTP CONNECT request
-  let connectRequest = `CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\nHost: ${targetHost}:${targetPort}\r\n`
-  if (proxy.username) {
-    const credentials = Buffer.from(`${proxy.username}:${proxy.password ?? ''}`).toString('base64')
+  let connectRequest = `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n`
+  if (proxy.username || proxy.password) {
+    const user = proxy.username ?? ''
+    const password = proxy.password ?? ''
+    const credentials = Buffer.from(`${user}:${password}`).toString('base64')
     connectRequest += `Proxy-Authorization: Basic ${credentials}\r\n`
   }
   connectRequest += `User-Agent: Plexo/1.0\r\nProxy-Connection: Keep-Alive\r\n\r\n`
@@ -293,13 +383,49 @@ async function connectSocks5Tunnel(
   signal?: AbortSignal
 ): Promise<Socket> {
   if (signal?.aborted) throw abortError()
-  const socket = connectFrom(localAddress, proxy.host, proxy.port, device)
+  const host = stripIpv6Brackets(targetHost)
+  const hasAuth = Boolean(proxy.username) || Boolean(proxy.password)
+  const user = Buffer.from(proxy.username ?? '', 'utf-8')
+  const pass = Buffer.from(proxy.password ?? '', 'utf-8')
+  if (hasAuth && (user.length > 255 || pass.length > 255)) {
+    throw new Error('SOCKS5 credentials are too long (maximum 255 bytes each)')
+  }
+  const authRequest = Buffer.concat([
+    Buffer.from([0x01, user.length]),
+    user,
+    Buffer.from([pass.length]),
+    pass
+  ])
+
+  // Connect command address field: [ATYP, ADDR]
+  let addrBuf: Buffer
+  const ipType = isIP(host)
+  if (ipType === 4) {
+    addrBuf = Buffer.from([0x01, ...host.split('.').map(Number)])
+  } else if (ipType === 6) {
+    // SOCKS5 IPv6 address (0x04)
+    addrBuf = Buffer.concat([Buffer.from([0x04]), ipv6ToBuffer(host)])
+  } else {
+    // SOCKS5h Domain name address (0x03)
+    const hostBuf = Buffer.from(host, 'utf-8')
+    if (hostBuf.length === 0 || hostBuf.length > 255) {
+      throw new Error(`SOCKS5 destination host name is invalid: ${targetHost}`)
+    }
+    addrBuf = Buffer.concat([Buffer.from([0x03, hostBuf.length]), hostBuf])
+  }
+  const portBuf = Buffer.alloc(2)
+  portBuf.writeUInt16BE(targetPort, 0)
+  const connectBuf = Buffer.concat([Buffer.from([0x05, 0x01, 0x00]), addrBuf, portBuf])
+
+  const proxyHost = stripIpv6Brackets(proxy.host)
+  const socket = connectFrom(localAddress, proxyHost, proxy.port, device)
 
   await new Promise<void>((resolve, reject) => {
     const cleanup = (): void => {
       socket.off('connect', onConnect)
       socket.off('error', onError)
       socket.off('timeout', onTimeout)
+      socket.off('close', onClose)
       signal?.removeEventListener('abort', onAbort)
     }
     const onConnect = (): void => {
@@ -316,6 +442,10 @@ async function connectSocks5Tunnel(
       socket.destroy()
       reject(new Error(`Connecting to SOCKS5 proxy ${proxy.host}:${proxy.port} timed out`))
     }
+    const onClose = (): void => {
+      cleanup()
+      reject(new Error(`Connection to SOCKS5 proxy ${proxy.host}:${proxy.port} closed`))
+    }
     const onAbort = (): void => {
       cleanup()
       socket.destroy()
@@ -331,12 +461,12 @@ async function connectSocks5Tunnel(
     socket.once('connect', onConnect)
     socket.once('error', onError)
     socket.once('timeout', onTimeout)
+    socket.once('close', onClose)
     socket.setTimeout(PROXY_CONNECT_TIMEOUT_MS)
   })
 
   socket.setTimeout(PROXY_CONNECT_TIMEOUT_MS)
 
-  const hasAuth = Boolean(proxy.username)
   // Handshake greeting: [VER=0x05, NMETHODS, METHODS...]
   const greeting = hasAuth
     ? Buffer.from([0x05, 0x02, 0x00, 0x02]) // No Auth (0x00) & User/Password (0x02)
@@ -354,49 +484,36 @@ async function connectSocks5Tunnel(
     socket.destroy()
     throw new Error('SOCKS5 proxy rejected authentication methods')
   }
+  if (selectedMethod !== 0x00 && !(hasAuth && selectedMethod === 0x02)) {
+    socket.destroy()
+    throw new Error(
+      `SOCKS5 proxy selected an unsupported authentication method (0x${selectedMethod.toString(16).padStart(2, '0')})`
+    )
+  }
 
   // Handle Username/Password sub-negotiation (RFC 1929)
   if (selectedMethod === 0x02) {
-    const user = Buffer.from(proxy.username ?? '', 'utf-8')
-    const pass = Buffer.from(proxy.password ?? '', 'utf-8')
-    const authRequest = Buffer.concat([
-      Buffer.from([0x01, user.length]),
-      user,
-      Buffer.from([pass.length]),
-      pass
-    ])
     socket.write(authRequest)
 
     const authResponse = await readExactBytes(socket, 2, signal)
+    if (authResponse[0] !== 0x01) {
+      socket.destroy()
+      throw new Error(`Invalid SOCKS5 authentication version response (${authResponse[0]})`)
+    }
     if (authResponse[1] !== 0x00) {
       socket.destroy()
       throw new Error(`SOCKS5 authentication failed on ${proxy.host}:${proxy.port}`)
     }
   }
 
-  // Connect command: [VER=0x05, CMD=0x01 (CONNECT), RSV=0x00, ATYP, ADDR, PORT]
-  let addrBuf: Buffer
-  const ipType = isIP(targetHost)
-  if (ipType === 4) {
-    const parts = targetHost.split('.').map(Number)
-    addrBuf = Buffer.from([0x01, ...parts])
-  } else if (ipType === 6) {
-    socket.destroy()
-    throw new Error('IPv6 addresses are not supported through SOCKS5 in this version')
-  } else {
-    // SOCKS5h Domain name address (0x03)
-    const hostBuf = Buffer.from(targetHost, 'utf-8')
-    addrBuf = Buffer.concat([Buffer.from([0x03, hostBuf.length]), hostBuf])
-  }
-
-  const portBuf = Buffer.alloc(2)
-  portBuf.writeUInt16BE(targetPort, 0)
-
-  const connectBuf = Buffer.concat([Buffer.from([0x05, 0x01, 0x00]), addrBuf, portBuf])
   socket.write(connectBuf)
 
   // Read response: [VER, REP, RSV, ATYP, BND.ADDR, BND.PORT]
   const header = await readExactBytes(socket, 4, signal)
+  if (header[0] !== 0x05) {
+    socket.destroy()
+    throw new Error(`Invalid SOCKS5 reply version (${header[0]})`)
+  }
   const rep = header[1]
   if (rep !== 0x00) {
     socket.destroy()
@@ -414,6 +531,10 @@ async function connectSocks5Tunnel(
       `SOCKS5 connection to ${targetHost}:${targetPort} failed: ${errorMessages[rep] || `Error code 0x${rep.toString(16)}`}`
     )
   }
+  if (header[2] !== 0x00) {
+    socket.destroy()
+    throw new Error(`Invalid SOCKS5 reply reserved byte (${header[2]})`)
+  }
 
   // Read remaining bound address and port to clean socket buffer
   const atyp = header[3]
@@ -424,6 +545,9 @@ async function connectSocks5Tunnel(
     await readExactBytes(socket, lenBuf[0] + 2, signal)
   } else if (atyp === 0x04) {
     await readExactBytes(socket, 16 + 2, signal)
+  } else {
+    socket.destroy()
+    throw new Error(`SOCKS5 proxy returned an unknown address type (${atyp})`)
   }
 
   socket.setTimeout(0)
@@ -440,13 +564,54 @@ async function connectSocks4Tunnel(
   signal?: AbortSignal
 ): Promise<Socket> {
   if (signal?.aborted) throw abortError()
-  const socket = connectFrom(localAddress, proxy.host, proxy.port, device)
+  const host = stripIpv6Brackets(targetHost)
+  if (isIP(host) === 6 || host.includes(':')) {
+    throw new Error(`SOCKS4 does not support IPv6 destinations (${targetHost})`)
+  }
+  const userId = Buffer.from(proxy.username ?? '', 'utf-8')
+  if (userId.length > 255 || userId.includes(0x00)) {
+    throw new Error('SOCKS4 user name is invalid')
+  }
+  const isIpv4 = isIP(host) === 4
+  const portBuf = Buffer.alloc(2)
+  portBuf.writeUInt16BE(targetPort, 0)
+
+  let requestBuf: Buffer
+  if (isIpv4) {
+    const parts = host.split('.').map(Number)
+    requestBuf = Buffer.concat([
+      Buffer.from([0x04, 0x01]),
+      portBuf,
+      Buffer.from(parts),
+      userId,
+      Buffer.from([0x00])
+    ])
+  } else {
+    // SOCKS4a: IP is set to 0.0.0.x with non-zero x, followed by host string
+    const hostBuf = Buffer.from(host, 'utf-8')
+    if (hostBuf.length === 0 || hostBuf.length > 255 || hostBuf.includes(0x00)) {
+      throw new Error(`SOCKS4 destination host name is invalid: ${targetHost}`)
+    }
+    requestBuf = Buffer.concat([
+      Buffer.from([0x04, 0x01]),
+      portBuf,
+      Buffer.from([0x00, 0x00, 0x00, 0x01]),
+      userId,
+      Buffer.from([0x00]),
+      hostBuf,
+      Buffer.from([0x00])
+    ])
+  }
+
+  const proxyHost = stripIpv6Brackets(proxy.host)
+  const socket = connectFrom(localAddress, proxyHost, proxy.port, device)
 
   await new Promise<void>((resolve, reject) => {
     const cleanup = (): void => {
       socket.off('connect', onConnect)
       socket.off('error', onError)
       socket.off('timeout', onTimeout)
+      socket.off('close', onClose)
       signal?.removeEventListener('abort', onAbort)
     }
     const onConnect = (): void => {
@@ -463,6 +628,10 @@ async function connectSocks4Tunnel(
       socket.destroy()
       reject(new Error(`Connecting to SOCKS4 proxy ${proxy.host}:${proxy.port} timed out`))
     }
+    const onClose = (): void => {
+      cleanup()
+      reject(new Error(`Connection to SOCKS4 proxy ${proxy.host}:${proxy.port} closed`))
+    }
     const onAbort = (): void => {
       cleanup()
       socket.destroy()
@@ -478,43 +647,19 @@ async function connectSocks4Tunnel(
     socket.once('connect', onConnect)
     socket.once('error', onError)
     socket.once('timeout', onTimeout)
+    socket.once('close', onClose)
     socket.setTimeout(PROXY_CONNECT_TIMEOUT_MS)
   })
 
   socket.setTimeout(PROXY_CONNECT_TIMEOUT_MS)
 
-  const isIpv4 = isIP(targetHost) === 4
-  const userId = Buffer.from(proxy.username ?? '', 'utf-8')
-  const portBuf = Buffer.alloc(2)
-  portBuf.writeUInt16BE(targetPort, 0)
-
-  let requestBuf: Buffer
-  if (isIpv4) {
-    const parts = targetHost.split('.').map(Number)
-    requestBuf = Buffer.concat([
-      Buffer.from([0x04, 0x01]),
-      portBuf,
-      Buffer.from(parts),
-      userId,
-      Buffer.from([0x00])
-    ])
-  } else {
-    // SOCKS4a: IP is set to 0.0.0.x with non-zero x, followed by host string
-    const hostBuf = Buffer.from(targetHost, 'utf-8')
-    requestBuf = Buffer.concat([
-      Buffer.from([0x04, 0x01]),
-      portBuf,
-      Buffer.from([0x00, 0x00, 0x00, 0x01]),
-      userId,
-      Buffer.from([0x00]),
-      hostBuf,
-      Buffer.from([0x00])
-    ])
-  }
-
   socket.write(requestBuf)
 
   const response = await readExactBytes(socket, 8, signal)
+  if (response[0] !== 0x00) {
+    socket.destroy()
+    throw new Error(`Invalid SOCKS4 reply version (${response[0]})`)
+  }
   const status = response[1]
   if (status !== 0x5a) {
     socket.destroy()
@@ -586,42 +731,54 @@ export async function createProxyConnection(
   }
 
   if (secure) {
+    const targetName = stripIpv6Brackets(targetHost)
     return new Promise<TLSSocket>((resolve, reject) => {
-      const tls = tlsConnect({
-        socket: tunnelSocket,
-        servername: isIP(targetHost) ? undefined : targetHost
-      })
+      let tls: TLSSocket
+      try {
+        tls = tlsConnect({
+          socket: tunnelSocket,
+          servername: isIP(targetName) ? undefined : targetName
+        })
+      } catch (error) {
+        tunnelSocket.destroy()
+        reject(error)
+        return
+      }
       const cleanup = (): void => {
         tls.off('secureConnect', onSecure)
         tls.off('error', onError)
+        tls.off('timeout', onTimeout)
+        tls.off('close', onClose)
         signal?.removeEventListener('abort', onAbort)
+      }
+      const fail = (error: Error): void => {
+        cleanup()
+        tls.destroy()
+        tunnelSocket.destroy()
+        reject(error)
       }
       const onSecure = (): void => {
         cleanup()
+        tls.setTimeout(0)
         resolve(tls)
       }
-      const onError = (err: Error): void => {
-        cleanup()
-        tls.destroy()
-        tunnelSocket.destroy()
-        reject(err)
+      const onError = (err: Error): void => fail(err)
+      const onTimeout = (): void => {
+        fail(new Error(`TLS handshake with ${targetHost}:${targetPort} timed out`))
       }
-      const onAbort = (): void => {
-        cleanup()
-        tls.destroy()
-        tunnelSocket.destroy()
-        reject(abortError())
+      const onClose = (): void => {
+        fail(new Error('Connection closed during TLS handshake'))
       }
+      const onAbort = (): void => fail(abortError())
 
-      if (signal?.aborted) {
-        tls.destroy()
-        tunnelSocket.destroy()
-        return reject(abortError())
-      }
+      if (signal?.aborted) return fail(abortError())
       signal?.addEventListener('abort', onAbort, { once: true })
 
       tls.once('secureConnect', onSecure)
       tls.once('error', onError)
+      tls.once('timeout', onTimeout)
+      tls.once('close', onClose)
+      tls.setTimeout(PROXY_CONNECT_TIMEOUT_MS)
     })
   }
 

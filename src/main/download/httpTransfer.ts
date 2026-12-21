@@ -468,6 +468,20 @@ export class HttpTransfer implements Transfer {
     this.acceptedVersions = [requestedVersion(this.runtime.requestPayload)]
   }
 
+  /** Verified and forced relinks both update requestPayload; future responses must be checked
+   * against the new link's validators, not the replaced link's. */
+  relinkChanged(force: boolean): void {
+    void force
+    this.resetAcceptedVersion()
+  }
+
+  /** TypeScript keeps no checkpoint beside the published file. */
+  // eslint-disable-next-line @typescript-eslint/no-empty-function
+  published(): void {}
+
+  // eslint-disable-next-line @typescript-eslint/no-empty-function
+  discardCheckpoint(): void {}
+
   systemResumed(now: number): void {
     for (const traffic of this.traffic.values()) traffic.aliveAt = now
     for (const self of this.chunkRuntimes.values()) {
