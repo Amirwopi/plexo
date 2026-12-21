@@ -413,11 +413,8 @@ impl BlockScheduler {
             segment.bytes_downloaded = 0;
         }
         segment.status = BlockStatus::Pending;
-        // Keep the network that delivered a retained prefix: attribution must keep adding up
-        // to the bytes on disk while the block waits for or runs its retry.
-        if segment.bytes_downloaded == 0 {
-            segment.interface_id = None;
-        }
+        // Keep the last network on the pending block: it attributes a retained prefix and lets
+        // snapshots show which network is retrying/probing even before any byte arrived.
         segment.not_before_ms = 0;
         self.retries = self.retries.saturating_add(1);
         Some(segment.attempts)
@@ -433,9 +430,6 @@ impl BlockScheduler {
             return false;
         }
         segment.status = BlockStatus::Pending;
-        if segment.bytes_downloaded == 0 {
-            segment.interface_id = None;
-        }
         segment.not_before_ms = until_ms;
         // A refresh is an optimization, not a failed attempt: it must not consume the block's
         // retry budget (the engine separately caps refreshes at two per block).
@@ -459,9 +453,6 @@ impl BlockScheduler {
             segment.bytes_downloaded = 0;
         }
         segment.status = BlockStatus::Pending;
-        if segment.bytes_downloaded == 0 {
-            segment.interface_id = None;
-        }
         segment.not_before_ms = until_ms;
         true
     }
@@ -506,9 +497,6 @@ impl BlockScheduler {
                 segment.bytes_downloaded = 0;
             }
             segment.status = BlockStatus::Pending;
-            if segment.bytes_downloaded == 0 {
-                segment.interface_id = None;
-            }
             segment.not_before_ms = 0;
         }
     }

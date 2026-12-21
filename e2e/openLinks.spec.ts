@@ -59,5 +59,4 @@ test.describe('links handed over by the OS', () => {
     }
     await expect(linkField(plexo)).toHaveValue(MAGNET)
   })
-
 })

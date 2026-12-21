@@ -145,9 +145,27 @@ struct NetworkRuntime {
     failed: bool,
     refused_window: u64,
     served_window: u64,
+    /// No bytes have arrived over this network for the silence window while its connections
+    /// fail: it keeps a single probing stream instead of failing the whole download.
+    unreachable: bool,
+    /// Unix ms of the last byte received over this network (or when it joined).
+    last_data_ms: u64,
     /// While a busy server (429/503 with Retry-After) asks this network to wait, no new block is
     /// claimed on it before this Unix-ms timestamp.
     hold_until_ms: u64,
+}
+
+impl NetworkRuntime {
+    /// Records bytes received over the network; data flowing again clears an unreachable mark.
+    fn note_progress(&mut self, bytes: u64) {
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.served_window = self.served_window.saturating_add(1);
+        self.last_data_ms = crate::model::now_ms();
+        if self.unreachable {
+            self.unreachable = false;
+            self.status = "on".into();
+        }
+    }
 }
 
 struct ActiveWorker {
@@ -1032,6 +1050,11 @@ fn validate_request(request: &DownloadRequest) -> Result<(Url, Vec<NetworkConfig
             "server busy grace window is too large",
         ));
     }
+    if request.silent_after_ms > 600_000 {
+        return Err(HttpError::invalid_request(
+            "network silence threshold is too large",
+        ));
+    }
     if request.speed_limit_bytes_per_sec == Some(0) {
         return Err(HttpError::invalid_request("speed limit must be positive"));
     }
@@ -1358,6 +1381,8 @@ pub async fn download_with_rate(
             failed: probe_error.is_some(),
             refused_window: 0,
             served_window: 0,
+            unreachable: false,
+            last_data_ms: crate::model::now_ms(),
             hold_until_ms: 0,
         });
     }
@@ -2073,8 +2098,7 @@ pub async fn download_with_rate(
         while let Ok(event) = progress_rx.try_recv() {
             scheduler.record_progress(event.block_index, event.written);
             if let Some(network) = networks.get_mut(event.network_index) {
-                network.bytes = network.bytes.saturating_add(event.network_bytes);
-                network.served_window = network.served_window.saturating_add(1);
+                network.note_progress(event.network_bytes);
             }
             if let Some(worker) = active.get_mut(&event.worker_id) {
                 worker.bytes_received = worker.bytes_received.saturating_add(event.network_bytes);
@@ -2092,9 +2116,14 @@ pub async fn download_with_rate(
                 let mut spawned = false;
                 for offset in 0..networks.len() {
                     let index = (network_cursor + offset) % networks.len();
+                    let stream_limit = if networks[index].unreachable {
+                        1
+                    } else {
+                        networks[index].limiter.limit()
+                    };
                     if networks[index].failed
                         || now < networks[index].hold_until_ms
-                        || networks[index].active >= networks[index].limiter.limit()
+                        || networks[index].active >= stream_limit
                     {
                         continue;
                     }
@@ -2207,8 +2236,7 @@ pub async fn download_with_rate(
                 while let Ok(event) = progress_rx.try_recv() {
                     scheduler.record_progress(event.block_index, event.written);
                     if let Some(network) = networks.get_mut(event.network_index) {
-                        network.bytes = network.bytes.saturating_add(event.network_bytes);
-                        network.served_window = network.served_window.saturating_add(1);
+                        network.note_progress(event.network_bytes);
                     }
                     if let Some(worker) = active.get_mut(&event.worker_id) {
                         worker.bytes_received = worker.bytes_received.saturating_add(event.network_bytes);
@@ -2251,6 +2279,31 @@ pub async fn download_with_rate(
                         }
                     }
                     Err(WorkerError::Retryable { error, retry_after_ms, refused }) => {
+                        // Connection failures are a property of the network, not a wrong answer:
+                        // after the silence window the network is marked unreachable and keeps a
+                        // single probing stream (instead of exhausting the block's retry budget
+                        // and failing the whole download while another network still works).
+                        let connection_error = matches!(
+                            error.code.as_str(),
+                            "ERR_NETWORK"
+                                | "ERR_NETWORK_CONNECT_FAILED"
+                                | "ERR_CONNECT_TIMEOUT"
+                                | "ERR_DNS_RESOLUTION_FAILED"
+                        );
+                        let now = crate::model::now_ms();
+                        let mut network_unreachable = false;
+                        if connection_error
+                            && let Some(network) = networks.get_mut(done.network_index)
+                        {
+                            if !network.unreachable
+                                && now.saturating_sub(network.last_data_ms)
+                                    >= request.silent_after_ms
+                            {
+                                network.unreachable = true;
+                                network.status = "unreachable".into();
+                            }
+                            network_unreachable = network.unreachable;
+                        }
                         // A busy server (429/503 with Retry-After) is waited out network-wide rather
                         // than burning the block's retry budget on every refusal, but only for the
                         // configured grace window; a server that stays busy past it is treated as
@@ -2287,19 +2340,27 @@ pub async fn download_with_rate(
                             .get(done.block_index)
                             .map(|segment| segment.attempts)
                             .unwrap_or(0);
-                        if attempts >= max_attempts {
+                        if attempts >= max_attempts && !(connection_error && network_unreachable) {
                             break Err(error);
                         }
-                        let delay = retry_after_ms
-                            .filter(|ms| *ms > 0)
-                            .map(|ms| ms.min(120_000))
-                            .unwrap_or_else(|| retry_delay_ms(attempts, request.retry_base_ms, 5_000));
+                        let delay = if network_unreachable {
+                            retry_delay_ms(attempts, request.retry_base_ms, 5_000)
+                        } else {
+                            retry_after_ms
+                                .filter(|ms| *ms > 0)
+                                .map(|ms| ms.min(120_000))
+                                .unwrap_or_else(|| {
+                                    retry_delay_ms(attempts, request.retry_base_ms, 5_000)
+                                })
+                        };
                         scheduler.defer_retry(
                             done.block_index,
                             reset,
                             crate::model::now_ms().saturating_add(delay),
                         );
-                        if let Some(network) = networks.get_mut(done.network_index) {
+                        if let Some(network) = networks.get_mut(done.network_index)
+                            && !network.unreachable
+                        {
                             network.retries = network.retries.saturating_add(1);
                         }
                     }
@@ -2615,8 +2676,7 @@ pub async fn download_with_rate(
             Some(event) = progress_rx.recv() => {
                 scheduler.record_progress(event.block_index, event.written);
                 if let Some(network) = networks.get_mut(event.network_index) {
-                    network.bytes = network.bytes.saturating_add(event.network_bytes);
-                    network.served_window = network.served_window.saturating_add(1);
+                    network.note_progress(event.network_bytes);
                 }
                 if let Some(worker) = active.get_mut(&event.worker_id) {
                     worker.bytes_received = worker.bytes_received.saturating_add(event.network_bytes);

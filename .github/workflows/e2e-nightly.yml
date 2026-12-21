@@ -1,6 +1,6 @@
 name: E2E nightly
 
-# The whole e2e suite — including the @disk and @chaos tiers the PR job skips — on both
+# The whole e2e suite - including the @disk and @chaos tiers the PR job skips - on both
 # platforms, with the race-prone tests repeated so an intermittent failure shows up here
 # rather than in someone's download.
 on:
@@ -24,18 +24,27 @@ jobs:
     env:
       PLEXO_CHAOS_RUNS: ${{ github.event.inputs.chaos_runs || '50' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 10.33.4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'Windows' && 'x86_64-pc-windows-msvc' || 'x86_64-unknown-linux-gnu' }}
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace --locked
+        working-directory: native
 
       - name: Build
         run: pnpm run build:app
@@ -63,7 +72,7 @@ jobs:
 
       - name: Upload report
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-report-${{ matrix.os }}
           path: playwright-report

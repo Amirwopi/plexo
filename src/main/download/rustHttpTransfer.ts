@@ -87,13 +87,14 @@ export class RustHttpTransfer implements Transfer {
   private metadataCleanup: Promise<void> | null = null
   private lastSnapshot: NativeDownloadSnapshot | null = null
   private lastError: string | null = null
-  private launchedNetworkIds: string[] = []
+  private launchedNetworkKey = ''
   private connectionBytes = new Map<number, number>()
   private networkBytes = new Map<string, number>()
   private streams = new Map<number, HttpStreamState>()
   /** Native workers are per-block; the UI's Streams view expects persistent slots. Map active
    * native worker ids onto reusable stream slots so a 4-stream download shows 4 streams. */
   private connectionSlots = new Map<number, number>()
+  private unreachableNetworks = new Set<string>()
   private slotOwners = new Map<number, number>()
   /** Persistent stream slots waiting to pick a retried/refreshed block back up: slot -> block. */
   private retryingSlots = new Map<number, number>()
@@ -130,11 +131,18 @@ export class RustHttpTransfer implements Transfer {
       // its checkpoint instead of failing the whole download.
       if (!this.nativeId || this.restartPending) return
       const desired = this.desiredNetworks()
-      const desiredIds = desired
-        .map((network) => network.id)
-        .sort()
-        .join(',')
-      if (desired.length === 0 || desiredIds !== this.launchedNetworkIds.join(',')) {
+      // Compare the full route (ids, devices, source addresses and proxies), not just ids: a
+      // network whose DHCP address or adapter changed must restart from the native checkpoint so
+      // the new address is used immediately instead of waiting out an old stream's backoff.
+      let desiredKey = ''
+      if (desired.length > 0) {
+        try {
+          desiredKey = this.networkKeyFor(desired)
+        } catch {
+          desiredKey = 'unresolved'
+        }
+      }
+      if (desired.length === 0 || desiredKey !== this.launchedNetworkKey) {
         this.restartForNetworks(desired.length === 0)
       }
       return
@@ -224,11 +232,12 @@ export class RustHttpTransfer implements Transfer {
     this.restartPending = false
     this.lastSpeedLimitSent = undefined
     this.lastSnapshot = null
-    this.launchedNetworkIds = []
+    this.launchedNetworkKey = ''
     this.connectionBytes.clear()
     this.networkBytes.clear()
     this.streams.clear()
     this.connectionSlots.clear()
+    this.unreachableNetworks.clear()
     this.slotOwners.clear()
     this.retryingSlots.clear()
     this.nextSlotId = 1
@@ -293,13 +302,16 @@ export class RustHttpTransfer implements Transfer {
     }
   }
 
-  private buildRequest(): NativeDownloadRequest {
-    const { requestPayload, state, file } = this.runtime
-    const networks = this.desiredNetworks()
-    if (networks.length === 0) {
-      throw new Error('ERR_NO_COMPATIBLE_ROUTE: no enabled network is available for this download')
-    }
-    const nativeNetworks: NativeNetworkConfig[] = networks.map((network) => {
+  private nativeNetworksFor(
+    networks: HttpTransferTarget['state']['networks']
+  ): NativeNetworkConfig[] {
+    const url = new URL(this.runtime.requestPayload.url)
+    // Pick a source address matching the literal target's family (or the adapter's only
+    // address). Binding the source address is what keeps loopback/e2e "networks" distinct and
+    // also lets the engine bind a specific address when device pinning is unavailable.
+    const host = url.hostname.replace(/^\[|\]$/g, '')
+    const targetFamily = host.includes(':') ? 6 : /^\d+\.\d+\.\d+\.\d+$/.test(host) ? 4 : null
+    return networks.map((network) => {
       const matches = this.host.networks.current?.filter((item) => item.id === network.id) ?? []
       const iface = matches.length === 1 ? matches[0] : undefined
       if (!iface || !iface.device.trim()) {
@@ -307,15 +319,47 @@ export class RustHttpTransfer implements Transfer {
           `ERR_SELECTED_INTERFACE_UNRESOLVED: selected network ${network.id} is no longer available`
         )
       }
+      const local =
+        targetFamily !== null
+          ? iface.addresses.find((address) => address.family === targetFamily)
+          : iface.addresses.length === 1
+            ? iface.addresses[0]
+            : undefined
       return {
         id: network.id,
         // Network ids are app identities (and can be aliases such as usb:<serial>); Rust needs
         // the operating-system device name used by its socket-binding implementation.
         interface: iface.device,
+        ...(local ? { localAddress: local.address, family: local.family } : {}),
         proxy: this.proxyFor(network.id)
       }
     })
+  }
+
+  private networkKeyFromConfigs(configs: NativeNetworkConfig[]): string {
+    return JSON.stringify(
+      configs.map((network) => [
+        network.id,
+        network.interface ?? '',
+        network.localAddress ?? '',
+        network.family ?? 0,
+        network.proxy ?? null
+      ])
+    )
+  }
+
+  private networkKeyFor(networks: HttpTransferTarget['state']['networks']): string {
+    return this.networkKeyFromConfigs(this.nativeNetworksFor(networks))
+  }
+
+  private buildRequest(): NativeDownloadRequest {
+    const { requestPayload, state, file } = this.runtime
+    const networks = this.desiredNetworks()
+    if (networks.length === 0) {
+      throw new Error('ERR_NO_COMPATIBLE_ROUTE: no enabled network is available for this download')
+    }
     const url = new URL(requestPayload.url)
+    const nativeNetworks = this.nativeNetworksFor(networks)
     const headers: NativeHeaderPair[] = Object.entries(
       requestPayload.browser
         ? Object.fromEntries(
@@ -365,6 +409,7 @@ export class RustHttpTransfer implements Transfer {
       slowWarmupMs: testKnobs.slowWarmupMs,
       slowForMs: testKnobs.slowForMs,
       serverBusyForMs: testKnobs.serverBusyForMs,
+      silentAfterMs: testKnobs.silentAfterMs,
       networks: nativeNetworks,
       browser,
       headers,
@@ -406,7 +451,7 @@ export class RustHttpTransfer implements Transfer {
     if (!requestPayload.browser && url.username === '' && url.password === '') {
       request.headers = headers
     }
-    this.launchedNetworkIds = nativeNetworks.map((network) => network.id).sort()
+    this.launchedNetworkKey = this.networkKeyFromConfigs(nativeNetworks)
     void state
     return request
   }
@@ -646,14 +691,29 @@ export class RustHttpTransfer implements Transfer {
     }
 
     // Network state and meters.
+    const recoveredNetworks = new Set<string>()
     for (const nativeNetwork of snapshot.networks) {
       const network = state.networks.find((entry) => entry.id === nativeNetwork.id)
+      const wasUnreachable = this.unreachableNetworks.has(nativeNetwork.id)
       if (network) {
         network.bytesDownloaded = nativeNetwork.bytesDownloaded
         network.retries = nativeNetwork.retries
         if (nativeNetwork.status === 'failed') {
           network.status = 'failed'
+          this.unreachableNetworks.delete(nativeNetwork.id)
           if (nativeNetwork.error) network.error = nativeNetwork.error
+        } else if (nativeNetwork.status === 'unreachable') {
+          network.status = 'unreachable'
+          this.unreachableNetworks.add(nativeNetwork.id)
+        } else if (nativeNetwork.status === 'on') {
+          if (network.status === 'unreachable') {
+            network.status = 'on'
+            network.error = undefined
+          }
+          if (wasUnreachable) {
+            this.unreachableNetworks.delete(nativeNetwork.id)
+            recoveredNetworks.add(nativeNetwork.id)
+          }
         }
       }
       const previous = this.networkBytes.get(nativeNetwork.id) ?? 0
@@ -838,13 +898,26 @@ export class RustHttpTransfer implements Transfer {
       }
       // A block waiting out a retry/refresh backoff must be visible as a retrying stream even
       // if no polled snapshot ever caught its worker while it was active (very fast blocks).
+      // At most one such synthetic row per network: real retrying slots already represent
+      // failed workers, and a long outage can leave many queued blocks with attempts > 0.
       const represented = new Set(this.retryingSlots.values())
+      const busyInterfaces = new Set(
+        [...this.streams.values()]
+          .filter((stream) => stream.status === 'downloading' || stream.status === 'retrying')
+          .map((stream) => stream.interfaceId)
+      )
       for (const segment of snapshot.segments) {
+        const synthInterface =
+          segment.interfaceId ??
+          state.networks.find((network) => network.enabled)?.id ??
+          state.networks[0]?.id ??
+          ''
         if (
           segment.status === 'completed' ||
           segment.status === 'downloading' ||
           segment.attempts === 0 ||
-          represented.has(segment.index)
+          represented.has(segment.index) ||
+          busyInterfaces.has(synthInterface)
         ) {
           continue
         }
@@ -879,6 +952,22 @@ export class RustHttpTransfer implements Transfer {
         this.streams.set(slot, stream)
         this.retryingSlots.set(slot, segment.index)
         represented.add(segment.index)
+        busyInterfaces.add(interfaceId)
+      }
+    }
+    // A network that just came back reports fresh active connections; drop leftover synthetic
+    // rows for it so its visible stream count matches what is actually running again.
+    for (const id of recoveredNetworks) {
+      for (const stream of [...this.streams.values()]) {
+        if (stream.interfaceId !== id) continue
+        if (stream.status === 'downloading' && activeSlots.has(stream.id)) continue
+        this.streams.delete(stream.id)
+        this.retryingSlots.delete(stream.id)
+        this.slotOwners.delete(stream.id)
+        this.connectionBytes.delete(stream.id)
+        for (const [workerId, slot] of [...this.connectionSlots]) {
+          if (slot === stream.id) this.connectionSlots.delete(workerId)
+        }
       }
     }
     if (!running) {
@@ -915,6 +1004,31 @@ export class RustHttpTransfer implements Transfer {
           speedBytesPerSec: 0,
           status: 'completed'
         })
+      }
+    }
+    // A network that has been marked unreachable keeps a single probing stream; retire its other
+    // visible rows like the reference backend does, so stream counts reflect what is actually
+    // running and room is made when the network recovers.
+    if (running) {
+      for (const nativeNetwork of snapshot.networks) {
+        if (nativeNetwork.status !== 'unreachable') continue
+        const candidates = [...this.streams.values()].filter(
+          (stream) => stream.interfaceId === nativeNetwork.id
+        )
+        if (candidates.length <= 1) continue
+        const keep =
+          candidates.find((stream) => stream.status === 'downloading') ??
+          candidates.find((stream) => stream.status === 'retrying')
+        for (const stream of candidates) {
+          if (stream === keep) continue
+          this.streams.delete(stream.id)
+          this.retryingSlots.delete(stream.id)
+          this.slotOwners.delete(stream.id)
+          this.connectionBytes.delete(stream.id)
+          for (const [workerId, slot] of [...this.connectionSlots]) {
+            if (slot === stream.id) this.connectionSlots.delete(workerId)
+          }
+        }
       }
     }
     const allStreams = [...this.streams.values()]

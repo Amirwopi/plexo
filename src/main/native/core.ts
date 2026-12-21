@@ -82,6 +82,8 @@ export interface NativeDownloadRequest {
   slowForMs?: number
   /** Busy-server grace window; past it, 429/503 refusals exhaust the retry budget. */
   serverBusyForMs?: number
+  /** Silence window before a failing network is marked unreachable and keeps one stream. */
+  silentAfterMs?: number
   speedLimitBytesPerSec?: number
   browser?: NativeBrowserContext
   headers?: NativeHeaderPair[]
@@ -350,7 +352,8 @@ export function validateNativeDownloadRequest(request: NativeDownloadRequest): v
   for (const [name, value] of [
     ['slowWarmupMs', request.slowWarmupMs],
     ['slowForMs', request.slowForMs],
-    ['serverBusyForMs', request.serverBusyForMs]
+    ['serverBusyForMs', request.serverBusyForMs],
+    ['silentAfterMs', request.silentAfterMs]
   ] as const) {
     if (value !== undefined && (!Number.isInteger(value) || value < 1 || value > 600_000)) {
       throw new RangeError(`${name} must be an integer from 1 through 600000`)

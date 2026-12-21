@@ -216,9 +216,7 @@ export function WelcomeDialog(): React.JSX.Element {
                 Plexo will stay free forever, with no ads. If it’s made your downloads faster, a
                 star or a small donation keeps me going. And I’d love to hear what you want next.
               </p>
-              <p>
-                Thanks to everyone who tested, shared and contributed to Plexo.
-              </p>
+              <p>Thanks to everyone who tested, shared and contributed to Plexo.</p>
               <p>— Anmol</p>
             </div>
             <div className="flex flex-wrap gap-2">

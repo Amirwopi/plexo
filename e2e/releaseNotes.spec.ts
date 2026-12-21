@@ -13,9 +13,7 @@ const builds = (version: string): string[] => [
 
 /** What the app's updater reads besides the downloads (see src/main/updater.ts); the release
  * notes never list them. */
-const updateFiles = (version: string): string[] => [
-  `plexo-${version}-setup.exe.blockmap`
-]
+const updateFiles = (version: string): string[] => [`plexo-${version}-setup.exe.blockmap`]
 const channelFiles = ['latest.yml', 'latest-linux.yml']
 
 /** Writes channel files the way electron-builder does: the version first. */

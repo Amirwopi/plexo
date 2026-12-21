@@ -101,8 +101,21 @@ function fixture(RustHttpTransfer, overrides = {}) {
   }
   const host = {
     networks: {
-      current: [{ id: 'app-network', device: 'OS-Interface-A' }],
-      find: (id) => (id === 'app-network' ? { id, device: 'OS-Interface-A' } : undefined)
+      current: [
+        {
+          id: 'app-network',
+          device: 'OS-Interface-A',
+          addresses: [{ address: '192.0.2.10', family: 4 }]
+        }
+      ],
+      find: (id) =>
+        id === 'app-network'
+          ? {
+              id,
+              device: 'OS-Interface-A',
+              addresses: [{ address: '192.0.2.10', family: 4 }]
+            }
+          : undefined
     },
     limits: {},
     downloadsOn: () => 1,
@@ -310,7 +323,13 @@ export async function runAdapterCases(RustHttpTransfer, io) {
     assert.equal(request.networks[0].interface, 'OS-Interface-A')
     const usb = fixture(RustHttpTransfer)
     usb.runtime.state.networks[0].id = 'usb:serial-1'
-    usb.host.networks.current = [{ id: 'usb:serial-1', device: 'enx010203040506' }]
+    usb.host.networks.current = [
+      {
+        id: 'usb:serial-1',
+        device: 'enx010203040506',
+        addresses: [{ address: '192.0.2.20', family: 4 }]
+      }
+    ]
     usb.host.networks.find = (id) => usb.host.networks.current.find((entry) => entry.id === id)
     let usbRequest
     usb.api.start = async (value) => {
@@ -501,7 +520,11 @@ export async function runAdapterCases(RustHttpTransfer, io) {
       retries: 0
     }
     f.runtime.state.networks.push(second)
-    f.host.networks.current.push({ id: 'second-network', device: 'OS-Interface-B' })
+    f.host.networks.current.push({
+      id: 'second-network',
+      device: 'OS-Interface-B',
+      addresses: [{ address: '192.0.2.30', family: 4 }]
+    })
     f.host.networks.find = (id) => f.host.networks.current.find((entry) => entry.id === id)
     const requests = []
     f.api.start = async (request) => {

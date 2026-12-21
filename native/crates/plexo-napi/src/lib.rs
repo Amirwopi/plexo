@@ -132,6 +132,7 @@ pub struct NativeDownloadRequest {
     pub slow_warmup_ms: Option<u32>,
     pub slow_for_ms: Option<u32>,
     pub server_busy_for_ms: Option<u32>,
+    pub silent_after_ms: Option<u32>,
     pub speed_limit_bytes_per_sec: Option<f64>,
     pub browser: Option<NativeBrowserContext>,
     pub headers: Option<Vec<NativeHeaderPair>>,
@@ -418,6 +419,9 @@ fn map_download_request(request: NativeDownloadRequest) -> Result<DownloadReques
     }
     if let Some(value) = request.server_busy_for_ms {
         download.server_busy_for_ms = u64::from(value);
+    }
+    if let Some(value) = request.silent_after_ms {
+        download.silent_after_ms = u64::from(value);
     }
     if let Some(limit) = request.speed_limit_bytes_per_sec {
         if !limit.is_finite() || limit < 1.0 || limit > 1.0e15 {

@@ -188,6 +188,9 @@ pub struct DownloadRequest {
     /// How long a server answering busy (429/503 with Retry-After) is waited out before those
     /// refusals count as ordinary failed attempts against the retry budget.
     pub server_busy_for_ms: u64,
+    /// How long a network may stay silent while its connections fail before it is marked
+    /// unreachable (keeping a single probing stream instead of failing the whole download).
+    pub silent_after_ms: u64,
     pub speed_limit_bytes_per_sec: Option<u64>,
     pub browser: Option<BrowserContext>,
     pub headers: Vec<HeaderPair>,
@@ -223,6 +226,7 @@ impl DownloadRequest {
             slow_warmup_ms: 5_000,
             slow_for_ms: 10_000,
             server_busy_for_ms: 5 * 60_000,
+            silent_after_ms: 5_000,
             speed_limit_bytes_per_sec: None,
             browser: None,
             headers: Vec::new(),

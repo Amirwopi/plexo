@@ -101,7 +101,9 @@
           '**Archive (.tar.gz):** extract it and run plexo from the extracted folder — no FUSE needed.',
           'tar xzf plexo-*.tar.gz'
         ],
-        ['Selected-network binding depends on the Linux kernel, namespace and runtime permissions. A rejected bind is reported; Plexo will not switch to another interface.']
+        [
+          'Selected-network binding depends on the Linux kernel, namespace and runtime permissions. A rejected bind is reported; Plexo will not switch to another interface.'
+        ]
       ],
       fix: [
         'AppImage won’t start on Ubuntu 24.04 or newer? Install FUSE first:',
@@ -423,7 +425,7 @@
           : (env.arch ? architectureName(suggestedOS, env.arch) + ' · ' : '') +
             (release.tag_name || 'Latest')
       } else {
-      $('hero-download-info').textContent = 'Available for Windows and Linux'
+        $('hero-download-info').textContent = 'Available for Windows and Linux'
       }
     }
   }
@@ -448,8 +450,7 @@
       $('release-meta').textContent =
         'Couldn’t load the latest builds. You can still download from GitHub.'
       $('release-meta').classList.add('is-loaded')
-      $('hero-download-info').textContent =
-        'Windows & Linux · Choose your build in All downloads'
+      $('hero-download-info').textContent = 'Windows & Linux · Choose your build in All downloads'
       placeholderPanels('Choose a build from the release assets.')
     } finally {
       clearTimeout(timeout)
