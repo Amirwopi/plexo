@@ -699,8 +699,16 @@ export class RustHttpTransfer implements Transfer {
         network.bytesDownloaded = nativeNetwork.bytesDownloaded
         network.retries = nativeNetwork.retries
         if (nativeNetwork.status === 'failed') {
-          network.status = 'failed'
           this.unreachableNetworks.delete(nativeNetwork.id)
+          if (network.status !== 'failed' && snapshot.status === 'running') {
+            // Report the failure through the manager (it emits one network warning while another
+            // network still works) and let reconcile restart the native operation without it.
+            this.host.failNetwork(
+              network,
+              new Error(nativeNetwork.error ?? `network ${nativeNetwork.id} failed`)
+            )
+          }
+          network.status = 'failed'
           if (nativeNetwork.error) network.error = nativeNetwork.error
         } else if (nativeNetwork.status === 'unreachable') {
           network.status = 'unreachable'

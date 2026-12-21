@@ -153,18 +153,43 @@ struct NetworkRuntime {
     /// While a busy server (429/503 with Retry-After) asks this network to wait, no new block is
     /// claimed on it before this Unix-ms timestamp.
     hold_until_ms: u64,
+    /// Wrong answers (HTTP errors, refusals) in a row since this network last made progress.
+    /// Connection failures do not count here: they are handled by the unreachable window.
+    strikes: u32,
 }
 
+/// A network whose streams keep getting wrong answers without any byte arriving retires after
+/// this many strikes, handing its blocks to the other networks (mirrors
+/// `MAX_CHUNK_RETRIES` in the TypeScript reference transfer).
+const MAX_CHUNK_RETRIES: u32 = 5;
+
 impl NetworkRuntime {
-    /// Records bytes received over the network; data flowing again clears an unreachable mark.
+    /// Records bytes received over the network; data flowing again clears an unreachable mark
+    /// and resets the wrong-answer strike count.
     fn note_progress(&mut self, bytes: u64) {
         self.bytes = self.bytes.saturating_add(bytes);
         self.served_window = self.served_window.saturating_add(1);
         self.last_data_ms = crate::model::now_ms();
+        self.strikes = 0;
         if self.unreachable {
             self.unreachable = false;
             self.status = "on".into();
         }
+    }
+
+    fn count_strike(&mut self) {
+        self.strikes = self.strikes.saturating_add(1);
+    }
+
+    fn strikes_exhausted(&self) -> bool {
+        self.strikes > MAX_CHUNK_RETRIES
+    }
+
+    fn fail(&mut self, error: &HttpError) {
+        self.failed = true;
+        self.unreachable = false;
+        self.status = "failed".into();
+        self.error = Some(error.to_string());
     }
 }
 
@@ -1384,6 +1409,7 @@ pub async fn download_with_rate(
             unreachable: false,
             last_data_ms: crate::model::now_ms(),
             hold_until_ms: 0,
+            strikes: 0,
         });
     }
     let dns_pinned = networks.iter().all(|network| network.client.dns_pinned);
@@ -2263,6 +2289,9 @@ pub async fn download_with_rate(
                                 "a completed segment did not cover its full range",
                             ));
                         }
+                        if let Some(network) = networks.get_mut(done.network_index) {
+                            network.strikes = 0;
+                        }
                         refresh_counts.remove(&done.block_index);
                         busy_since.remove(&done.block_index);
                     }
@@ -2279,10 +2308,35 @@ pub async fn download_with_rate(
                         }
                     }
                     Err(WorkerError::Retryable { error, retry_after_ms, refused }) => {
+                        let reset = !scheduler.supports_ranges();
+                        let network_id = networks
+                            .get(done.network_index)
+                            .map(|network| network.config.id.clone())
+                            .unwrap_or_default();
+                        // A worker already running on a network that failed meanwhile just hands its
+                        // block back for the remaining networks.
+                        if networks
+                            .get(done.network_index)
+                            .is_some_and(|network| network.failed)
+                        {
+                            if reset
+                                && let Err(storage_error) = staging.truncate(0).await
+                            {
+                                break Err(map_storage(storage_error));
+                            }
+                            scheduler.release_retry(done.block_index, reset);
+                            if networks.iter().all(|network| network.failed) && active.is_empty() {
+                                break Err(error);
+                            }
+                            continue;
+                        }
                         // Connection failures are a property of the network, not a wrong answer:
                         // after the silence window the network is marked unreachable and keeps a
                         // single probing stream (instead of exhausting the block's retry budget
                         // and failing the whole download while another network still works).
+                        // Other failures count as strikes; once a network keeps giving wrong
+                        // answers without delivering bytes it retires and its blocks go to the
+                        // remaining networks (or the error surfaces when it was the last one).
                         let connection_error = matches!(
                             error.code.as_str(),
                             "ERR_NETWORK"
@@ -2291,28 +2345,15 @@ pub async fn download_with_rate(
                                 | "ERR_DNS_RESOLUTION_FAILED"
                         );
                         let now = crate::model::now_ms();
-                        let mut network_unreachable = false;
-                        if connection_error
-                            && let Some(network) = networks.get_mut(done.network_index)
-                        {
-                            if !network.unreachable
-                                && now.saturating_sub(network.last_data_ms)
-                                    >= request.silent_after_ms
-                            {
-                                network.unreachable = true;
-                                network.status = "unreachable".into();
-                            }
-                            network_unreachable = network.unreachable;
-                        }
                         // A busy server (429/503 with Retry-After) is waited out network-wide rather
                         // than burning the block's retry budget on every refusal, but only for the
                         // configured grace window; a server that stays busy past it is treated as
                         // persistently refusing so the download fails instead of looping forever.
+                        // The refusal still counts as a strike, but the network does not retire
+                        // while the server asked us to wait.
                         if let Some(delay_ms) = retry_after_ms.filter(|delay| refused && *delay > 0) {
-                            let now = crate::model::now_ms();
                             let since = *busy_since.entry(done.block_index).or_insert(now);
                             if now.saturating_sub(since) < request.server_busy_for_ms {
-                                let reset = !scheduler.supports_ranges();
                                 if reset
                                     && let Err(storage_error) = staging.truncate(0).await
                                 {
@@ -2320,6 +2361,7 @@ pub async fn download_with_rate(
                                 }
                                 let until = now.saturating_add(delay_ms.min(120_000));
                                 if let Some(network) = networks.get_mut(done.network_index) {
+                                    network.count_strike();
                                     network.hold_until_ms = network.hold_until_ms.max(until);
                                 }
                                 scheduler.requeue_busy(done.block_index, reset, until);
@@ -2327,20 +2369,54 @@ pub async fn download_with_rate(
                             }
                         }
                         if refused
-                            && let Some(network) = networks.get_mut(done.network_index) {
-                                network.refused_window = network.refused_window.saturating_add(1);
-                            }
-                        let reset = !scheduler.supports_ranges();
+                            && let Some(network) = networks.get_mut(done.network_index)
+                        {
+                            network.refused_window = network.refused_window.saturating_add(1);
+                        }
                         if reset
-                            && let Err(storage_error) = staging.truncate(0).await {
-                                break Err(map_storage(storage_error));
+                            && let Err(storage_error) = staging.truncate(0).await
+                        {
+                            break Err(map_storage(storage_error));
+                        }
+                        let mut network_unreachable = false;
+                        let mut failed_now = false;
+                        if let Some(network) = networks.get_mut(done.network_index) {
+                            if connection_error {
+                                if !network.unreachable
+                                    && now.saturating_sub(network.last_data_ms)
+                                        >= request.silent_after_ms
+                                {
+                                    network.unreachable = true;
+                                    network.status = "unreachable".into();
+                                }
+                                network_unreachable = network.unreachable;
+                            } else {
+                                network.count_strike();
+                                if network.strikes_exhausted() {
+                                    network.fail(&error);
+                                    failed_now = true;
+                                }
                             }
+                        }
+                        if failed_now {
+                            scheduler.release_retry(done.block_index, reset);
+                            scheduler.failover_blocks(done.block_index, &network_id);
+                            if networks.iter().all(|network| network.failed) {
+                                break Err(error);
+                            }
+                            continue;
+                        }
                         let attempts = scheduler
                             .segments()
                             .get(done.block_index)
                             .map(|segment| segment.attempts)
                             .unwrap_or(0);
-                        if attempts >= max_attempts && !(connection_error && network_unreachable) {
+                        let last_network =
+                            networks.iter().filter(|network| !network.failed).count() <= 1;
+                        if last_network
+                            && attempts >= max_attempts
+                            && !(connection_error && network_unreachable)
+                        {
                             break Err(error);
                         }
                         let delay = if network_unreachable {
@@ -2365,8 +2441,21 @@ pub async fn download_with_rate(
                         }
                     }
                     Err(WorkerError::LinkRefused { status }) => {
+                        let reset = !scheduler.supports_ranges();
+                        let refusal = HttpError::new(
+                            "ERR_HTTP_STATUS",
+                            format!("server returned HTTP {status}"),
+                        );
+                        let network_id = networks
+                            .get(done.network_index)
+                            .map(|network| network.config.id.clone())
+                            .unwrap_or_default();
+                        let network_already_failed = networks
+                            .get(done.network_index)
+                            .is_some_and(|network| network.failed);
                         let mut refreshed = false;
-                        if refresh_count < MAX_LINK_REFRESHES
+                        if !network_already_failed
+                            && refresh_count < MAX_LINK_REFRESHES
                             && let Some((network_config, network)) = networks
                                 .iter()
                                 .find(|network| !network.failed)
@@ -2439,7 +2528,6 @@ pub async fn download_with_rate(
                                     }
                                 }
                             }
-                        let reset = !scheduler.supports_ranges();
                         if reset
                             && let Err(storage_error) = staging.truncate(0).await {
                                 break Err(map_storage(storage_error));
@@ -2450,20 +2538,38 @@ pub async fn download_with_rate(
                                 reset,
                                 crate::model::now_ms().saturating_add(50),
                             );
+                        } else if network_already_failed {
+                            scheduler.release_retry(done.block_index, reset);
+                            if networks.iter().all(|network| network.failed) && active.is_empty() {
+                                break Err(refusal);
+                            }
                         } else {
+                            let mut failed_now = false;
                             if let Some(network) = networks.get_mut(done.network_index) {
                                 network.refused_window = network.refused_window.saturating_add(1);
+                                network.count_strike();
+                                if network.strikes_exhausted() {
+                                    network.fail(&refusal);
+                                    failed_now = true;
+                                }
+                            }
+                            if failed_now {
+                                scheduler.release_retry(done.block_index, reset);
+                                scheduler.failover_blocks(done.block_index, &network_id);
+                                if networks.iter().all(|network| network.failed) {
+                                    break Err(refusal);
+                                }
+                                continue;
                             }
                             let attempts = scheduler
                                 .segments()
                                 .get(done.block_index)
                                 .map(|segment| segment.attempts)
                                 .unwrap_or(0);
-                            if attempts >= max_attempts {
-                                break Err(HttpError::new(
-                                    "ERR_HTTP_STATUS",
-                                    format!("server returned HTTP {status}"),
-                                ));
+                            let last_network =
+                                networks.iter().filter(|network| !network.failed).count() <= 1;
+                            if last_network && attempts >= max_attempts {
+                                break Err(refusal);
                             }
                             let delay = retry_delay_ms(attempts, request.retry_base_ms, 5_000);
                             scheduler.defer_retry(
@@ -2477,6 +2583,90 @@ pub async fn download_with_rate(
                         }
                     }
                     Err(WorkerError::VersionMismatch { detail, etag, last_modified, total }) => {
+                        let reset = !scheduler.supports_ranges();
+                        let size_changed = match (effective_total, total) {
+                            (Some(old), Some(new)) => old != new,
+                            _ => false,
+                        };
+                        if !size_changed && scheduler.received() == 0 {
+                            // Nothing is on disk to compare yet. A different label alone can
+                            // neither be trusted as identical bytes (a rolling deploy serves new
+                            // bytes under it) nor condemned (a load balancer labels identical
+                            // bytes differently). Leave other workers running so bytes from an
+                            // accepted version can arrive; retry this block like a failed attempt.
+                            // Once bytes are on disk, the next mismatch is settled by comparing
+                            // samples. A server changing its label on every request still retires
+                            // the network through strikes, so it cannot loop forever.
+                            let mismatch = remote_changed(&detail);
+                            let network_id = networks
+                                .get(done.network_index)
+                                .map(|network| network.config.id.clone())
+                                .unwrap_or_default();
+                            let mut failed_now = false;
+                            if let Some(network) = networks.get_mut(done.network_index)
+                                && !network.failed
+                            {
+                                network.count_strike();
+                                if network.strikes_exhausted() {
+                                    network.fail(&mismatch);
+                                    failed_now = true;
+                                }
+                            }
+                            if failed_now && networks.iter().all(|network| network.failed) {
+                                join_set.abort_all();
+                                let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                                    while join_set.join_next().await.is_some() {}
+                                })
+                                .await;
+                                while progress_rx.try_recv().is_ok() {}
+                                active.clear();
+                                for network in &mut networks {
+                                    network.active = 0;
+                                }
+                                scheduler.requeue_active(reset);
+                                discard_partial(&staging_path, &metadata_path)
+                                    .map_err(map_storage)?;
+                                break Err(mismatch);
+                            }
+                            if failed_now {
+                                scheduler.release_retry(done.block_index, reset);
+                                scheduler.failover_blocks(done.block_index, &network_id);
+                                continue;
+                            }
+                            let attempts = scheduler
+                                .segments()
+                                .get(done.block_index)
+                                .map(|segment| segment.attempts)
+                                .unwrap_or(0);
+                            let last_network =
+                                networks.iter().filter(|network| !network.failed).count() <= 1;
+                            if last_network && attempts >= max_attempts {
+                                join_set.abort_all();
+                                let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                                    while join_set.join_next().await.is_some() {}
+                                })
+                                .await;
+                                while progress_rx.try_recv().is_ok() {}
+                                active.clear();
+                                for network in &mut networks {
+                                    network.active = 0;
+                                }
+                                scheduler.requeue_active(reset);
+                                discard_partial(&staging_path, &metadata_path)
+                                    .map_err(map_storage)?;
+                                break Err(mismatch);
+                            }
+                            let delay = retry_delay_ms(attempts, request.retry_base_ms, 5_000);
+                            scheduler.defer_retry(
+                                done.block_index,
+                                reset,
+                                crate::model::now_ms().saturating_add(delay),
+                            );
+                            if let Some(network) = networks.get_mut(done.network_index) {
+                                network.retries = network.retries.saturating_add(1);
+                            }
+                            continue;
+                        }
                         // Stop every worker before changing versions or confirming samples.
                         join_set.abort_all();
                         let _ = tokio::time::timeout(Duration::from_secs(5), async {
@@ -2492,11 +2682,7 @@ pub async fn download_with_rate(
                         for network in &mut networks {
                             network.active = 0;
                         }
-                        scheduler.requeue_active(!scheduler.supports_ranges());
-                        let size_changed = match (effective_total, total) {
-                            (Some(old), Some(new)) => old != new,
-                            _ => false,
-                        };
+                        scheduler.requeue_active(reset);
                         let seen_version = FileVersion {
                             etag: etag.clone(),
                             last_modified: last_modified.clone(),
@@ -2506,104 +2692,75 @@ pub async fn download_with_rate(
                             discard_partial(&staging_path, &metadata_path).map_err(map_storage)?;
                             break Err(remote_changed(&detail));
                         }
-                        let reset = !scheduler.supports_ranges();
-                        if scheduler.received() == 0 {
-                            // Nothing is on disk to compare yet. A different label alone can
-                            // neither be trusted as identical bytes (a rolling deploy serves new
-                            // bytes under it) nor condemned (a load balancer labels identical
-                            // bytes differently). Retry like any failed attempt; once bytes from
-                            // an accepted version arrive, the next mismatch is settled by
-                            // comparing samples.
-                            let attempts = scheduler
-                                .segments()
-                                .get(done.block_index)
-                                .map(|segment| segment.attempts)
-                                .unwrap_or(0);
-                            if attempts >= max_attempts {
-                                discard_partial(&staging_path, &metadata_path)
-                                    .map_err(map_storage)?;
-                                break Err(remote_changed(&detail));
-                            }
-                            let delay = retry_delay_ms(attempts, request.retry_base_ms, 5_000);
-                            scheduler.defer_retry(
-                                done.block_index,
-                                reset,
-                                crate::model::now_ms().saturating_add(delay),
-                            );
-                            if let Some(network) = networks.get_mut(done.network_index) {
-                                network.retries = network.retries.saturating_add(1);
-                            }
-                        } else {
-                            let Some(network) = networks
-                                .iter()
-                                .find(|network| !network.failed)
-                                .map(|network| network.client.clone())
-                            else {
-                                break Err(HttpError::new("ERR_NETWORK_UNAVAILABLE", detail));
-                            };
-                            let current = current_url
-                                .read()
-                                .map(|guard| guard.clone())
-                                .unwrap_or_else(|_| effective_url.to_string());
-                            let confirmation = confirm_same_bytes(
-                                &staging,
-                                &scheduler,
-                                &network,
-                                &current,
-                                &initial_url,
-                                browser.as_ref(),
-                                &headers,
-                                max_redirects,
-                                stall_timeout,
-                                &seen_version,
-                                effective_total,
-                            )
-                            .await;
-                            match confirmation {
-                                Ok(SampleResult::Same) => {
-                                    if accepted_versions.len() >= MAX_ACCEPTED_VERSIONS {
-                                        discard_partial(&staging_path, &metadata_path)
-                                            .map_err(map_storage)?;
-                                        break Err(remote_changed(&detail));
-                                    }
-                                    // Remember every label accepted so far (a load balancer may
-                                    // alternate a handful of labels for the same bytes).
-                                    accepted_versions.push(seen_version);
-                                    meta.etag = etag;
-                                    meta.last_modified = last_modified;
-                                    scheduler.defer_retry(
-                                        done.block_index,
-                                        reset,
-                                        crate::model::now_ms(),
-                                    );
-                                }
-                                Ok(SampleResult::Different) => {
+                        let Some(network) = networks
+                            .iter()
+                            .find(|network| !network.failed)
+                            .map(|network| network.client.clone())
+                        else {
+                            break Err(HttpError::new("ERR_NETWORK_UNAVAILABLE", detail));
+                        };
+                        let current = current_url
+                            .read()
+                            .map(|guard| guard.clone())
+                            .unwrap_or_else(|_| effective_url.to_string());
+                        let confirmation = confirm_same_bytes(
+                            &staging,
+                            &scheduler,
+                            &network,
+                            &current,
+                            &initial_url,
+                            browser.as_ref(),
+                            &headers,
+                            max_redirects,
+                            stall_timeout,
+                            &seen_version,
+                            effective_total,
+                        )
+                        .await;
+                        match confirmation {
+                            Ok(SampleResult::Same) => {
+                                if accepted_versions.len() >= MAX_ACCEPTED_VERSIONS {
                                     discard_partial(&staging_path, &metadata_path)
                                         .map_err(map_storage)?;
                                     break Err(remote_changed(&detail));
                                 }
-                                Ok(SampleResult::Unknown) | Err(_) => {
-                                    if reset
-                                        && let Err(storage_error) = staging.truncate(0).await {
-                                            break Err(map_storage(storage_error));
-                                        }
-                                    let attempts = scheduler
-                                        .segments()
-                                        .get(done.block_index)
-                                        .map(|segment| segment.attempts)
-                                        .unwrap_or(0);
-                                    if attempts >= max_attempts {
-                                        break Err(remote_changed(&detail));
+                                // Remember every label accepted so far (a load balancer may
+                                // alternate a handful of labels for the same bytes).
+                                accepted_versions.push(seen_version);
+                                meta.etag = etag;
+                                meta.last_modified = last_modified;
+                                scheduler.defer_retry(
+                                    done.block_index,
+                                    reset,
+                                    crate::model::now_ms(),
+                                );
+                            }
+                            Ok(SampleResult::Different) => {
+                                discard_partial(&staging_path, &metadata_path)
+                                    .map_err(map_storage)?;
+                                break Err(remote_changed(&detail));
+                            }
+                            Ok(SampleResult::Unknown) | Err(_) => {
+                                if reset
+                                    && let Err(storage_error) = staging.truncate(0).await {
+                                        break Err(map_storage(storage_error));
                                     }
-                                    let delay = retry_delay_ms(attempts, request.retry_base_ms, 5_000);
-                                    scheduler.defer_retry(
-                                        done.block_index,
-                                        reset,
-                                        crate::model::now_ms().saturating_add(delay),
-                                    );
-                                    if let Some(network) = networks.get_mut(done.network_index) {
-                                        network.retries = network.retries.saturating_add(1);
-                                    }
+                                let attempts = scheduler
+                                    .segments()
+                                    .get(done.block_index)
+                                    .map(|segment| segment.attempts)
+                                    .unwrap_or(0);
+                                if attempts >= max_attempts {
+                                    break Err(remote_changed(&detail));
+                                }
+                                let delay = retry_delay_ms(attempts, request.retry_base_ms, 5_000);
+                                scheduler.defer_retry(
+                                    done.block_index,
+                                    reset,
+                                    crate::model::now_ms().saturating_add(delay),
+                                );
+                                if let Some(network) = networks.get_mut(done.network_index) {
+                                    network.retries = network.retries.saturating_add(1);
                                 }
                             }
                         }
