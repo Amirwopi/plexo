@@ -413,11 +413,8 @@ impl BlockScheduler {
             segment.bytes_downloaded = 0;
         }
         segment.status = BlockStatus::Pending;
-        // Keep the network that delivered a retained prefix: attribution must keep adding up
-        // to the bytes on disk while the block waits for or runs its retry.
-        if segment.bytes_downloaded == 0 {
-            segment.interface_id = None;
-        }
+        // Keep the last network on the pending block: it attributes a retained prefix and lets
+        // snapshots show which network is retrying/probing even before any byte arrived.
         segment.not_before_ms = 0;
         self.retries = self.retries.saturating_add(1);
         Some(segment.attempts)
@@ -433,9 +430,6 @@ impl BlockScheduler {
             return false;
         }
         segment.status = BlockStatus::Pending;
-        if segment.bytes_downloaded == 0 {
-            segment.interface_id = None;
-        }
         segment.not_before_ms = until_ms;
         // A refresh is an optimization, not a failed attempt: it must not consume the block's
         // retry budget (the engine separately caps refreshes at two per block).
@@ -459,9 +453,6 @@ impl BlockScheduler {
             segment.bytes_downloaded = 0;
         }
         segment.status = BlockStatus::Pending;
-        if segment.bytes_downloaded == 0 {
-            segment.interface_id = None;
-        }
         segment.not_before_ms = until_ms;
         true
     }
@@ -478,6 +469,20 @@ impl BlockScheduler {
             segment.not_before_ms = until_ms;
         }
         Some(attempts)
+    }
+
+    /// Hands a failed block and the failed network's other pending blocks to the remaining
+    /// networks: clears their attempt counts and backoff so they get a fresh retry budget.
+    pub fn failover_blocks(&mut self, index: usize, interface_id: &str) {
+        for segment in &mut self.segments {
+            let failed_block = segment.index == index;
+            let from_failed_network = segment.status == BlockStatus::Pending
+                && segment.interface_id.as_deref() == Some(interface_id);
+            if segment.status != BlockStatus::Completed && (failed_block || from_failed_network) {
+                segment.attempts = 0;
+                segment.not_before_ms = 0;
+            }
+        }
     }
 
     /// Whether any block is still pending and ready to be claimed right now.
@@ -506,9 +511,6 @@ impl BlockScheduler {
                 segment.bytes_downloaded = 0;
             }
             segment.status = BlockStatus::Pending;
-            if segment.bytes_downloaded == 0 {
-                segment.interface_id = None;
-            }
             segment.not_before_ms = 0;
         }
     }
@@ -683,6 +685,25 @@ mod tests {
         assert_eq!(scheduler.record_progress(0, 4), 10);
         assert!(scheduler.complete_block(0));
         assert!(!scheduler.refresh_block(0, 600));
+    }
+
+    #[test]
+    fn failover_from_a_failed_network_resets_only_its_blocks() {
+        let plan = plan_download(Some(30), true, 1, Some(10));
+        let mut scheduler = BlockScheduler::new(&plan, Some(30), true, Vec::new());
+        assert_eq!(scheduler.claim_next("net-a").unwrap().index, 0);
+        scheduler.defer_retry(0, false, 500);
+        assert_eq!(scheduler.claim_next("net-a").unwrap().index, 1);
+        assert_eq!(scheduler.claim_next("net-b").unwrap().index, 2);
+        scheduler.failover_blocks(1, "net-a");
+        // The failed block and the failed network's pending retry get a fresh budget and no
+        // backoff; a block actively downloading on another network is untouched.
+        assert_eq!(scheduler.segments()[0].attempts, 0);
+        assert_eq!(scheduler.segments()[0].not_before_ms, 0);
+        assert_eq!(scheduler.segments()[1].attempts, 0);
+        assert_eq!(scheduler.segments()[2].status, BlockStatus::Downloading);
+        assert_eq!(scheduler.segments()[2].attempts, 1);
+        assert_eq!(scheduler.claim_next_at("net-b", 0).unwrap().attempt, 1);
     }
 
     #[test]

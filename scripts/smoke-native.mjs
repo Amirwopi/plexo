@@ -10,7 +10,12 @@ if (process.platform !== 'win32' && process.platform !== 'linux') {
   throw new Error('Native smoke supports Windows and Linux only')
 }
 const platform = process.platform === 'win32' ? 'win' : 'linux'
-const bindingPath = join(root, 'resources', 'native', `plexo_core_native-${platform}-${process.arch}.node`)
+const bindingPath = join(
+  root,
+  'resources',
+  'native',
+  `plexo_core_native-${platform}-${process.arch}.node`
+)
 const native = createRequire(import.meta.filename)(bindingPath)
 const payload = Buffer.alloc(2 * 1024 * 1024)
 for (let i = 0; i < payload.length; i++) payload[i] = i % 251

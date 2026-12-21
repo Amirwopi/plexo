@@ -306,6 +306,22 @@ fn bind_socket_to_device(
     device: &str,
     _family: IpFamily,
 ) -> Result<(), NetworkError> {
+    // SO_BINDTODEVICE checks CAP_NET_RAW before looking the device up on unprivileged sockets,
+    // so an unknown adapter would otherwise be misreported as "binding unavailable". Resolve
+    // the name first (if_nametoindex needs no privileges) to keep the stable error categories.
+    let name = std::ffi::CString::new(device).map_err(|_| {
+        NetworkError::new(
+            NetworkErrorCode::InvalidInterface,
+            format!("adapter name {device:?} is not valid"),
+        )
+    })?;
+    // SAFETY: `name` is a valid NUL-terminated C string.
+    if unsafe { libc::if_nametoindex(name.as_ptr()) } == 0 {
+        return Err(NetworkError::new(
+            NetworkErrorCode::InvalidInterface,
+            format!("adapter {device} does not exist"),
+        ));
+    }
     socket
         .bind_device(Some(device.as_bytes()))
         .map_err(|error| {

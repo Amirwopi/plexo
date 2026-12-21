@@ -58,9 +58,7 @@ const files = readdirSync(dist)
   }))
 
 if (files.length === 0) {
-  console.error(
-    `No ${version} builds in dist/ — run the Windows or Linux x64 build script.`
-  )
+  console.error(`No ${version} builds in dist/ — run the Windows or Linux x64 build script.`)
   process.exit(1)
 }
 
@@ -74,8 +72,7 @@ if (arg === '--files') {
   const updateFiles = readdirSync(dist).filter(
     (name) =>
       /^(latest|latest-linux)\.yml$/.test(name) ||
-      (name.endsWith('.blockmap') &&
-        buildOf(name).match(artifactName)?.[1] === version)
+      (name.endsWith('.blockmap') && buildOf(name).match(artifactName)?.[1] === version)
   )
   // Without them the release is invisible to every installed app.
   const channelFiles = updateFiles.filter((name) => name.endsWith('.yml'))

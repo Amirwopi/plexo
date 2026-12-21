@@ -1,17 +1,21 @@
 # Active Context
 
 ## Current Work Focus
+
 [Describe what you're currently working on]
 
 ## Recent Changes
+
 [List recent changes to the project]
 
 ## Next Steps
+
 [List next steps for the project]
 
 ## Code Changes (2026-12-15 16:43:17)
 
 ### Added Files
+
 - .github\FUNDING.yml
 - .github\ISSUE_TEMPLATE\bug.yml
 - .github\ISSUE_TEMPLATE\config.yml
@@ -268,4 +272,3 @@
 - tsconfig.json
 - tsconfig.node.json
 - tsconfig.web.json
-

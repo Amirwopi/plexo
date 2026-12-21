@@ -128,7 +128,10 @@ test.describe('which browser is on which system', () => {
 
   test('Linux x64 is detected and other architectures are unsupported', () => {
     expect(D.detectEnvironment(nav(BROWSERS.firefoxLinux))).toEqual({ os: 'linux', arch: 'x64' })
-    expect(D.detectEnvironment({ userAgent: 'Linux aarch64', platform: 'Linux arm64' })).toEqual({ os: 'linux', arch: null })
+    expect(D.detectEnvironment({ userAgent: 'Linux aarch64', platform: 'Linux arm64' })).toEqual({
+      os: 'linux',
+      arch: null
+    })
   })
 
   test('Windows, phones, tablets and Chromebooks', () => {
@@ -171,10 +174,7 @@ test.describe('which download is offered', () => {
 
   test('grouped by OS, in a fixed order, one row recommended unless the CPU is a guess', () => {
     const model = D.build(release(), { os: 'linux', arch: 'x64' })
-    expect(model.groups.map((g) => `${g.label}:${g.rows.length}`)).toEqual([
-      'Windows:1',
-      'Linux:4'
-    ])
+    expect(model.groups.map((g) => `${g.label}:${g.rows.length}`)).toEqual(['Windows:1', 'Linux:4'])
     expect(model.groups[1].rows.map((r) => r.file)).toEqual([
       'plexo-1.0.0-x86_64.AppImage',
       'plexo_1.0.0_amd64.deb',
@@ -220,8 +220,8 @@ async function openPage(
     }
   })
   const page = await app.firstWindow()
-  await page.waitForFunction(
-    () => document.querySelector('#release-meta')?.classList.contains('is-loaded')
+  await page.waitForFunction(() =>
+    document.querySelector('#release-meta')?.classList.contains('is-loaded')
   )
   return { page, close: () => app.close() }
 }
@@ -257,12 +257,7 @@ test.describe('the download page', () => {
         for (const href of hrefs) expect(SHIPPED).toContain(href.split('/').pop())
         await expect(panel).toContainText(/Download/)
       }
-      await expect(page.locator('#panel-linux h3')).toHaveText([
-        'x64',
-        'x64',
-        'x64',
-        'x64'
-      ])
+      await expect(page.locator('#panel-linux h3')).toHaveText(['x64', 'x64', 'x64', 'x64'])
     } finally {
       await close()
     }

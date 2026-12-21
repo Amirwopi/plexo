@@ -10,6 +10,31 @@
 
   root.PlexoChangelog = [
     {
+      version: 'v1.1.1',
+      items: [
+        {
+          kind: 'new',
+          title: 'Rust HTTP engine',
+          text: 'The main HTTP download engine now runs natively in Rust on Windows and Linux x64, with the TypeScript engine kept as a fallback.'
+        },
+        {
+          kind: 'new',
+          title: 'Hardened proxy support',
+          text: 'HTTP, HTTPS, SOCKS4 and SOCKS5 proxies now handle IPv6, authentication and strict reply checks, and you can choose a saved proxy profile per download.'
+        },
+        {
+          kind: 'new',
+          title: 'Advanced Debug window',
+          text: 'Open the new developer console from the title bar or Ctrl+Shift+D for live redacted logs, engine diagnostics, filters, copying and snapshot export.'
+        },
+        {
+          kind: 'fixed',
+          title: 'More reliable downloads',
+          text: 'Normal quits preserve checkpoints, busy servers are waited out safely, slow connections are refreshed and changed files fail cleanly instead of mixing bytes.'
+        }
+      ]
+    },
+    {
       version: 'v1.0.0',
       items: [
         {

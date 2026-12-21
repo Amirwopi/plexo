@@ -253,21 +253,6 @@ async function startHttpOrigin() {
   }
 }
 
-function waitForClose(socket, timeoutMs = 3000) {
-  if (socket.destroyed) return Promise.resolve()
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      socket.off('close', onClose)
-      reject(new Error('Timed out waiting for mock socket to close'))
-    }, timeoutMs)
-    const onClose = () => {
-      clearTimeout(timer)
-      resolve()
-    }
-    socket.once('close', onClose)
-  })
-}
-
 function track(t, socket) {
   socket.on('error', NO_DESTROY)
   t.after(() => socket.destroy())
