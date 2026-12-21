@@ -27,10 +27,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
+          cache: pnpm
 
       # The tag names the version the build gets; a mismatch would ship one version as another. The
       # changelog entry becomes the release notes. Both are checked before the long build.
@@ -46,7 +49,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y rpm
 
       - name: Install dependencies
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -56,7 +59,7 @@ jobs:
       - name: Build app
         env:
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
-        run: npm run build
+        run: pnpm run build
 
       - name: Upload private source maps
         shell: bash
@@ -67,11 +70,11 @@ jobs:
           SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT }}
         run: |
           if [[ -n "$SENTRY_DSN" && -n "$SENTRY_AUTH_TOKEN" && -n "$SENTRY_ORG" && -n "$SENTRY_PROJECT" ]]; then
-            npx --no-install sentry-cli sourcemaps upload --release "plexo@$(node -p "require('./package.json').version")" out
+            pnpm exec sentry-cli sourcemaps upload --release "plexo@$(node -p "require('./package.json').version")" out
           fi
 
       - name: Package
-        run: npx electron-builder ${{ matrix.target }} --publish never
+        run: pnpm exec electron-builder ${{ matrix.target }} --publish never
 
       - uses: actions/upload-artifact@v4
         with:

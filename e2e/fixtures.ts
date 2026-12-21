@@ -95,6 +95,8 @@ interface StartOptions {
   streamsPerNetwork?: number
   fileName?: string
   destinationDir?: string
+  /** Explicit per-download proxy decision; absent keeps per-network proxy settings. */
+  proxySelection?: { mode: 'direct' } | { mode: 'proxy'; profileId: string }
   /** For a torrent: the files to download, by index. */
   selectedFiles?: number[]
 }
@@ -295,7 +297,8 @@ export class PlexoApp {
               ...common,
               kind: 'http',
               requestedUrl: probe.requestedUrl,
-              streamsPerNetwork: options.streamsPerNetwork
+              streamsPerNetwork: options.streamsPerNetwork,
+              proxySelection: options.proxySelection
             }
     )
     this.tracked.set(id, { expectedSha, destBefore, destinationDir })

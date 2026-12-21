@@ -8,6 +8,7 @@ import { StatusBar } from './components/StatusBar'
 import { TelegramDialog } from './components/TelegramDialog'
 import { TitleBar } from './components/TitleBar'
 import { TooltipProvider } from './components/ui/tooltip'
+import { useDebugShortcut } from './hooks/useDebugShortcut'
 import { useDownloadEvents } from './hooks/useDownloadEvents'
 import { useNetworkEvents } from './hooks/useNetworks'
 import {
@@ -92,6 +93,7 @@ function AppDialogs(): React.JSX.Element {
 }
 
 function App(): React.JSX.Element {
+  useDebugShortcut()
   useDownloadEvents()
   useNetworkEvents()
   const needsWelcome = useAppStore((store) => store.v1ErrorReporting === undefined)

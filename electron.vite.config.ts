@@ -35,7 +35,17 @@ export default defineConfig({
     }
   },
   renderer: {
-    build: { sourcemap: 'hidden' },
+    build: {
+      sourcemap: 'hidden',
+      // Two pages: the app itself and the Advanced Debug window (loaded as debug.html in dev and
+      // from out/renderer/debug.html in packaged builds).
+      rollupOptions: {
+        input: {
+          index: resolve('src/renderer/index.html'),
+          debug: resolve('src/renderer/debug.html')
+        }
+      }
+    },
     resolve: {
       alias: {
         '@renderer': resolve('src/renderer/src'),

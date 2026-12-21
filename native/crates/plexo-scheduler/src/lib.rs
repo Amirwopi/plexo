@@ -103,7 +103,10 @@ pub fn plan_download(
 pub fn starting_streams(waiting: usize, network_count: usize, requested: Option<usize>) -> usize {
     let per_network = waiting.div_ceil(network_count.max(1));
     let requested = requested.unwrap_or(START_STREAMS_PER_NETWORK);
-    requested.clamp(1, MAX_STREAMS_PER_NETWORK).min(per_network).max(1)
+    requested
+        .clamp(1, MAX_STREAMS_PER_NETWORK)
+        .min(per_network)
+        .max(1)
 }
 
 /// Sizes a network's stream count from observed outcomes instead of pinning every download to
@@ -216,7 +219,8 @@ impl SegmentState {
     }
 
     pub fn remaining(&self) -> Option<u64> {
-        self.length().map(|length| length.saturating_sub(self.bytes_downloaded))
+        self.length()
+            .map(|length| length.saturating_sub(self.bytes_downloaded))
     }
 
     pub fn is_complete(&self) -> bool {
@@ -266,13 +270,10 @@ impl BlockScheduler {
         let segments = if restored.len() == plan.blocks.len()
             && restored.iter().enumerate().all(|(position, segment)| {
                 segment.index == position
-                    && plan
-                        .blocks
-                        .get(position)
-                        .is_some_and(|planned| {
-                            planned.range_start == segment.range_start
-                                && planned.range_end == segment.range_end
-                        })
+                    && plan.blocks.get(position).is_some_and(|planned| {
+                        planned.range_start == segment.range_start
+                            && planned.range_end == segment.range_end
+                    })
             }) {
             restored
         } else {
@@ -290,7 +291,10 @@ impl BlockScheduler {
                 })
                 .collect()
         };
-        let received = segments.iter().map(|segment| segment.bytes_downloaded).sum();
+        let received = segments
+            .iter()
+            .map(|segment| segment.bytes_downloaded)
+            .sum();
         Self {
             segments,
             total_bytes,
@@ -346,7 +350,12 @@ impl BlockScheduler {
                     segment.bytes_downloaded = 0;
                 }
                 segment.status = BlockStatus::Downloading;
-                segment.interface_id = Some(interface_id.to_string());
+                // A fresh block belongs to this claim's network. A retried block with a retained
+                // prefix keeps the network that delivered those bytes, so its attribution is not
+                // silently moved to whichever network resumed it.
+                if segment.bytes_downloaded == 0 || segment.interface_id.is_none() {
+                    segment.interface_id = Some(interface_id.to_string());
+                }
                 segment.not_before_ms = 0;
                 segment.attempts = segment.attempts.saturating_add(1);
                 let range_start = segment.range_start + segment.bytes_downloaded;
@@ -383,10 +392,10 @@ impl BlockScheduler {
         let Some(segment) = self.segments.get_mut(index) else {
             return false;
         };
-        if let Some(length) = segment.length() {
-            if segment.bytes_downloaded != length {
-                return false;
-            }
+        if let Some(length) = segment.length()
+            && segment.bytes_downloaded != length
+        {
+            return false;
         }
         segment.status = BlockStatus::Completed;
         true
@@ -404,14 +413,66 @@ impl BlockScheduler {
             segment.bytes_downloaded = 0;
         }
         segment.status = BlockStatus::Pending;
-        segment.interface_id = None;
+        // Keep the network that delivered a retained prefix: attribution must keep adding up
+        // to the bytes on disk while the block waits for or runs its retry.
+        if segment.bytes_downloaded == 0 {
+            segment.interface_id = None;
+        }
         segment.not_before_ms = 0;
         self.retries = self.retries.saturating_add(1);
         Some(segment.attempts)
     }
 
+    /// Returns a slow block to the queue without counting a retry. Its durable prefix stays so
+    /// the next connection resumes at the frontier.
+    pub fn refresh_block(&mut self, index: usize, until_ms: u64) -> bool {
+        let Some(segment) = self.segments.get_mut(index) else {
+            return false;
+        };
+        if segment.status == BlockStatus::Completed {
+            return false;
+        }
+        segment.status = BlockStatus::Pending;
+        if segment.bytes_downloaded == 0 {
+            segment.interface_id = None;
+        }
+        segment.not_before_ms = until_ms;
+        // A refresh is an optimization, not a failed attempt: it must not consume the block's
+        // retry budget (the engine separately caps refreshes at two per block).
+        segment.attempts = segment.attempts.saturating_sub(1);
+        true
+    }
+
+    /// Returns a block refused by a busy server (429/503 with Retry-After) to the queue without
+    /// counting a scheduler retry. The claim already counted the attempt, so a busy window that
+    /// lasts past the engine's grace period leaves the normal retry budget exhausted as intended.
+    /// The server-requested wait is carried by `until_ms` and enforced network-wide by the engine.
+    pub fn requeue_busy(&mut self, index: usize, reset_progress: bool, until_ms: u64) -> bool {
+        let Some(segment) = self.segments.get_mut(index) else {
+            return false;
+        };
+        if segment.status == BlockStatus::Completed {
+            return false;
+        }
+        if reset_progress && segment.bytes_downloaded > 0 {
+            self.received = self.received.saturating_sub(segment.bytes_downloaded);
+            segment.bytes_downloaded = 0;
+        }
+        segment.status = BlockStatus::Pending;
+        if segment.bytes_downloaded == 0 {
+            segment.interface_id = None;
+        }
+        segment.not_before_ms = until_ms;
+        true
+    }
+
     /// Releases a block and keeps it out of the claim pool until `until_ms`.
-    pub fn defer_retry(&mut self, index: usize, reset_progress: bool, until_ms: u64) -> Option<u32> {
+    pub fn defer_retry(
+        &mut self,
+        index: usize,
+        reset_progress: bool,
+        until_ms: u64,
+    ) -> Option<u32> {
         let attempts = self.release_retry(index, reset_progress)?;
         if let Some(segment) = self.segments.get_mut(index) {
             segment.not_before_ms = until_ms;
@@ -445,7 +506,9 @@ impl BlockScheduler {
                 segment.bytes_downloaded = 0;
             }
             segment.status = BlockStatus::Pending;
-            segment.interface_id = None;
+            if segment.bytes_downloaded == 0 {
+                segment.interface_id = None;
+            }
             segment.not_before_ms = 0;
         }
     }
@@ -573,19 +636,53 @@ mod tests {
         let plan = plan_download(Some(30), true, 1, Some(10));
         let mut scheduler = BlockScheduler::new(&plan, Some(30), true, Vec::new());
         let first = scheduler.claim_next("net-a").unwrap();
-        assert_eq!((first.index, first.range_start, first.range_end), (0, 0, Some(9)));
+        assert_eq!(
+            (first.index, first.range_start, first.range_end),
+            (0, 0, Some(9))
+        );
         assert_eq!(scheduler.record_progress(0, 4), 4);
-        assert!(scheduler.claim_next("net-a").unwrap().index == 1);
+        assert_eq!(scheduler.claim_next("net-a").unwrap().index, 1);
         // Releasing block 0 lets a retry resume at byte 4, not byte 0.
         scheduler.release_retry(0, false);
         let third = scheduler.claim_next("net-b").unwrap();
-        assert_eq!((third.index, third.range_start, third.range_end), (2, 20, Some(29)));
+        assert_eq!(
+            (third.index, third.range_start, third.range_end),
+            (2, 20, Some(29))
+        );
         let retry = scheduler.claim_next("net-b").unwrap();
         assert_eq!((retry.index, retry.range_start), (0, 4));
         assert_eq!(scheduler.record_progress(0, 6), 10);
         assert!(scheduler.complete_block(0));
         assert_eq!(scheduler.metrics().completed_blocks, 1);
         assert_eq!(scheduler.metrics().retries, 1);
+    }
+
+    #[test]
+    fn slow_refresh_and_busy_requeue_keep_prefix_without_counting_retries() {
+        let plan = plan_download(Some(10), true, 1, Some(10));
+        let mut scheduler = BlockScheduler::new(&plan, Some(10), true, Vec::new());
+        let first = scheduler.claim_next("net-a").unwrap();
+        assert_eq!((first.attempt, first.range_start), (1, 0));
+        scheduler.record_progress(0, 4);
+        assert!(scheduler.refresh_block(0, 100));
+        assert_eq!(scheduler.metrics().retries, 0);
+        assert_eq!(scheduler.received(), 4);
+        assert!(scheduler.claim_next_at("net-a", 99).is_none());
+        let second = scheduler.claim_next_at("net-a", 100).unwrap();
+        // A refresh does not consume the block's retry budget.
+        assert_eq!((second.attempt, second.range_start), (1, 4));
+        scheduler.record_progress(0, 2);
+        assert!(scheduler.requeue_busy(0, false, 500));
+        assert_eq!(scheduler.metrics().retries, 0);
+        assert_eq!(scheduler.received(), 6);
+        assert!(scheduler.claim_next_at("net-a", 499).is_none());
+        let third = scheduler.claim_next_at("net-a", 500).unwrap();
+        // Busy refusals keep their claim attempts so a server that stays busy past the grace
+        // period exhausts the retry budget instead of looping forever.
+        assert_eq!((third.attempt, third.range_start), (2, 6));
+        assert_eq!(scheduler.record_progress(0, 4), 10);
+        assert!(scheduler.complete_block(0));
+        assert!(!scheduler.refresh_block(0, 600));
     }
 
     #[test]

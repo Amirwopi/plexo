@@ -6,6 +6,7 @@ import {
   initializeNativeCore as initializeNativeCoreDefault,
   pauseNativeHttpDownload as pauseNativeHttpDownloadDefault,
   startNativeHttpDownload as startNativeHttpDownloadDefault,
+  updateNativeHttpDownloadSpeedLimit as updateNativeHttpDownloadSpeedLimitDefault,
   type NativeDownloadRequest,
   type NativeDownloadSnapshot,
   type NativeHeaderPair,
@@ -13,6 +14,7 @@ import {
   type NativeProxyConfig
 } from '../native/core'
 import { requestHeaders } from './browserContext'
+import { testKnobs, testStreamsPerNetwork } from '../testKnobs'
 import { Meter, type HttpTransferTarget, type Transfer, type TransferHost } from './transfer'
 
 const POLL_INTERVAL_MS = 50
@@ -25,6 +27,8 @@ export interface RustHttpNativeApi {
   snapshot(id: string): Promise<NativeDownloadSnapshot>
   pause(id: string): Promise<void>
   cancel(id: string): Promise<void>
+  /** Changes the live speed limit (bytes/s; undefined = unlimited) of a running operation. */
+  updateSpeed?(id: string, limit?: number): Promise<void>
 }
 
 const nativeApi: RustHttpNativeApi = {
@@ -32,7 +36,8 @@ const nativeApi: RustHttpNativeApi = {
   start: startNativeHttpDownloadDefault,
   snapshot: getNativeHttpDownloadSnapshotDefault,
   pause: pauseNativeHttpDownloadDefault,
-  cancel: cancelNativeHttpDownloadDefault
+  cancel: cancelNativeHttpDownloadDefault,
+  updateSpeed: updateNativeHttpDownloadSpeedLimitDefault
 }
 
 function errorMessage(error: unknown): string {
@@ -70,6 +75,13 @@ export class RustHttpTransfer implements Transfer {
   private active = false
   private aborted = false
   private stopReason: 'pause' | 'cancel' | null = null
+  private restartPending = false
+  /** No usable network right now: the native operation is checkpointed and waits, like TS. */
+  private waitingForNetwork = false
+  private relinkMode: 'verified' | 'force' | null = null
+  private discardCheckpointOnNextStart = false
+  /** Speed cap last sent to the running native operation; undefined = unlimited. */
+  private lastSpeedLimitSent: number | undefined
   private stopPromise: Promise<void> | null = null
   private stopPromiseReason: 'pause' | 'cancel' | null = null
   private metadataCleanup: Promise<void> | null = null
@@ -79,6 +91,13 @@ export class RustHttpTransfer implements Transfer {
   private connectionBytes = new Map<number, number>()
   private networkBytes = new Map<string, number>()
   private streams = new Map<number, HttpStreamState>()
+  /** Native workers are per-block; the UI's Streams view expects persistent slots. Map active
+   * native worker ids onto reusable stream slots so a 4-stream download shows 4 streams. */
+  private connectionSlots = new Map<number, number>()
+  private slotOwners = new Map<number, number>()
+  /** Persistent stream slots waiting to pick a retried/refreshed block back up: slot -> block. */
+  private retryingSlots = new Map<number, number>()
+  private nextSlotId = 1
 
   constructor(
     private readonly runtime: HttpTransferTarget,
@@ -105,17 +124,24 @@ export class RustHttpTransfer implements Transfer {
       return
     }
     if (this.active) {
+      // While initialization/start is still pending no native operation exists yet; buildRequest
+      // will read the latest selection when it runs. Once launched, a selection change (user
+      // toggles a network, a network fails, addresses move) restarts the native operation from
+      // its checkpoint instead of failing the whole download.
+      if (!this.nativeId || this.restartPending) return
       const desired = this.desiredNetworks()
+      const desiredIds = desired
         .map((network) => network.id)
         .sort()
         .join(',')
-      if (desired !== this.launchedNetworkIds.join(',')) {
-        this.host.failDownload(
-          'Network selection changed while the Rust download is running. Pause and resume to apply it.',
-          false
-        )
+      if (desired.length === 0 || desiredIds !== this.launchedNetworkIds.join(',')) {
+        this.restartForNetworks(desired.length === 0)
       }
       return
+    }
+    if (this.waitingForNetwork) {
+      if (this.desiredNetworks().length === 0) return
+      this.waitingForNetwork = false
     }
     if (this.aborted || this.nativeId) return
     this.startNative()
@@ -123,8 +149,33 @@ export class RustHttpTransfer implements Transfer {
 
   tick(now: number): void {
     void now
-    // Native snapshots are polled by the worker and mirrored into runtime.state; manager's
-    // updateSpeeds/updateTimeLeft handle derived display values.
+    // Mirrors HttpTransfer.tick: lets the manager refresh network status/limits and call back
+    // into reconcile() while native workers run. Snapshots are polled separately by the worker.
+    this.host.reconcile()
+    // A global speed-limit change in Settings applies live; no pause/resume is needed.
+    const limit = this.host.getSpeedLimitForRust?.()
+    const status = this.lastSnapshot?.status
+    if (
+      this.api.updateSpeed &&
+      this.nativeId &&
+      !this.aborted &&
+      status !== 'completed' &&
+      status !== 'cancelled' &&
+      limit !== this.lastSpeedLimitSent
+    ) {
+      const id = this.nativeId
+      this.lastSpeedLimitSent = limit
+      void this.api.updateSpeed(id, limit).catch((error: unknown) => {
+        this.lastError = errorMessage(error)
+        if (this.runtime.state.status === 'downloading') {
+          this.host.failDownload(
+            `Rust HTTP backend could not update the speed limit: ${this.lastError}`,
+            false,
+            error
+          )
+        }
+      })
+    }
   }
 
   running(): Iterable<Promise<void>> {
@@ -158,6 +209,11 @@ export class RustHttpTransfer implements Transfer {
 
   reset(): void {
     if (this.active) return
+    this.resetRunState()
+    this.waitingForNetwork = false
+  }
+
+  private resetRunState(): void {
     this.nativeId = null
     this.worker = null
     this.stopPromise = null
@@ -165,11 +221,17 @@ export class RustHttpTransfer implements Transfer {
     this.metadataCleanup = null
     this.aborted = false
     this.stopReason = null
+    this.restartPending = false
+    this.lastSpeedLimitSent = undefined
     this.lastSnapshot = null
     this.launchedNetworkIds = []
     this.connectionBytes.clear()
     this.networkBytes.clear()
     this.streams.clear()
+    this.connectionSlots.clear()
+    this.slotOwners.clear()
+    this.retryingSlots.clear()
+    this.nextSlotId = 1
     this.runtime.state.streams = []
   }
 
@@ -181,11 +243,36 @@ export class RustHttpTransfer implements Transfer {
 
   systemResumed(now: number): void {
     void now
-    // Native timeouts and backoff run on monotonic timers; nothing to reset here.
+    // Connections can be dead across sleep while their sockets still look open (especially with
+    // long stall timeouts). Checkpoint and restart the native operation at once, like the
+    // TypeScript engine's socket reconnect on resume.
+    if (this.runtime.state.status === 'downloading' && this.active && this.nativeId) {
+      this.restartForNetworks(this.desiredNetworks().length === 0)
+    }
+  }
+
+  /**
+   * The manager adopted a replacement link for this download. A verified relink keeps progress
+   * while accepting the new URL/validators; a forced relink rewinds manager blocks, so the native
+   * checkpoint must be discarded and that range layout rebuilt from byte zero.
+   */
+  relinkChanged(force: boolean): void {
+    this.relinkMode = force ? 'force' : 'verified'
+    if (force) this.discardCheckpointOnNextStart = true
   }
 
   resetAcceptedVersion(): void {
-    // A forced relink starts a new native request on resume; metadata revalidation handles it.
+    this.relinkChanged(true)
+  }
+
+  /** The manager published the completed file. The checkpoint was kept until now so a failed
+   * publication could be retried; remove it so no stray metadata remains beside the download. */
+  async published(): Promise<void> {
+    await this.cleanupMetadata()
+  }
+
+  async discardCheckpoint(): Promise<void> {
+    await this.cleanupMetadata()
   }
 
   private desiredNetworks(): HttpTransferTarget['state']['networks'] {
@@ -255,11 +342,17 @@ export class RustHttpTransfer implements Transfer {
           name: requestPayload.browser.name
         }
       : undefined
-    const requestedStreams = requestPayload.streamsPerNetwork
+    // Test runs pin streams through PLEXO_E2E_STREAMS exactly as the TypeScript transfer does;
+    // production requests pass their explicit pick or leave Auto to the native seed.
+    const requestedStreams =
+      requestPayload.streamsPerNetwork ?? testStreamsPerNetwork() ?? undefined
+    // Auto starts from the engine's per-network seed and may grow to 32 per network; an explicit
+    // pick reserves room for that many streams on every enabled network. 64 is the native cap.
     const maxConnections = Math.min(
-      16,
-      Math.max(1, (requestedStreams ?? 4) * Math.max(1, networks.length))
+      64,
+      Math.max(1, (requestedStreams ?? 32) * Math.max(1, networks.length))
     )
+    const blockSizeBytes = this.runtime.state.blockSizeBytes
     const stagingPath = file.path
     const request: NativeDownloadRequest = {
       url: requestPayload.url,
@@ -268,19 +361,46 @@ export class RustHttpTransfer implements Transfer {
       interface: networks[0]?.id,
       maxConnections,
       streamsPerNetwork: requestedStreams,
+      ...(Number.isSafeInteger(blockSizeBytes) && blockSizeBytes > 0 ? { blockSizeBytes } : {}),
+      slowWarmupMs: testKnobs.slowWarmupMs,
+      slowForMs: testKnobs.slowForMs,
+      serverBusyForMs: testKnobs.serverBusyForMs,
       networks: nativeNetworks,
       browser,
       headers,
       resume: true,
+      verifiedRelink: this.relinkMode === 'verified',
       finalize: false,
       metadataPath: metadataPathFor(stagingPath),
-      connectTimeoutMs: 15_000,
-      stallTimeoutMs: 30_000,
+      connectTimeoutMs: testKnobs.connectTimeoutMs,
+      stallTimeoutMs: testKnobs.stallTimeoutMs,
       maxRetries: 5,
-      retryBaseMs: 250,
+      retryBaseMs: testKnobs.retryBaseDelayMs,
       maxRedirects: 10,
       checkpointIntervalMs: 1_000
     }
+    // The manager already probed this link and planned blocks from that result. Passing it down
+    // avoids spending single-use/presigned URLs twice and keeps totals/validators consistent.
+    // Zero/unknown sizes are left to the native probe so unknown-length bodies stay supported.
+    if (requestPayload.totalBytes > 0) {
+      request.probe = {
+        finalUrl: requestPayload.url,
+        supportsRanges: requestPayload.supportsRanges,
+        totalBytes: requestPayload.totalBytes,
+        suggestedFileName: requestPayload.suggestedFileName,
+        ...(requestPayload.etag !== null && requestPayload.etag !== undefined
+          ? { etag: requestPayload.etag }
+          : {}),
+        ...(requestPayload.lastModified !== null && requestPayload.lastModified !== undefined
+          ? { lastModified: requestPayload.lastModified }
+          : {}),
+        status: requestPayload.supportsRanges ? 206 : 200
+      }
+    }
+    const speedLimit = this.host.getSpeedLimitForRust?.()
+    if (speedLimit !== undefined) request.speedLimitBytesPerSec = speedLimit
+    this.lastSpeedLimitSent = speedLimit
+    this.relinkMode = null
     // Prefer the engine's own browser/auth handling for URL userinfo and cookies; requestHeaders
     // still supplies the UA and any browser referer. Keep custom headers explicit.
     if (!requestPayload.browser && url.username === '' && url.password === '') {
@@ -313,6 +433,30 @@ export class RustHttpTransfer implements Transfer {
     this.host.failDownload(`Rust HTTP backend is unavailable: ${reason}`, false)
   }
 
+  /**
+   * Restarts the native operation with the current network selection. The existing operation is
+   * paused (which checkpoints metadata) rather than failed; the worker's finally block launches a
+   * new operation from that checkpoint once the old one is terminal.
+   */
+  private restartForNetworks(waitForNetwork = false): void {
+    if (this.restartPending || this.stopReason === 'cancel') return
+    this.restartPending = true
+    this.waitingForNetwork = waitForNetwork
+    this.aborted = true
+    this.stopReason = 'pause'
+    void this.stopNativeForState().catch((error: unknown) => {
+      this.restartPending = false
+      this.lastError = errorMessage(error)
+      if (this.runtime.state.status === 'downloading') {
+        this.host.failDownload(
+          `Rust HTTP backend could not change networks safely: ${this.lastError}`,
+          false,
+          error
+        )
+      }
+    })
+  }
+
   private startNative(): void {
     this.aborted = false
     this.active = true
@@ -326,6 +470,14 @@ export class RustHttpTransfer implements Transfer {
         // If a stop arrived before initialization completed, don't create an operation at all.
         if (this.aborted) return
         const request = this.buildRequest()
+        if (this.discardCheckpointOnNextStart) {
+          await unlink(metadataPathFor(this.runtime.file.path)).catch(
+            (error: NodeJS.ErrnoException) => {
+              if (error.code !== 'ENOENT') throw error
+            }
+          )
+          this.discardCheckpointOnNextStart = false
+        }
         const id = await this.api.start(request)
         this.nativeId = id
         // startHttpDownload can itself be pending when pause/cancel is requested. Preserve that
@@ -352,6 +504,22 @@ export class RustHttpTransfer implements Transfer {
         if (!this.aborted) this.host.failDownload(this.lastError, false, error)
       } finally {
         this.active = false
+        if (this.restartPending) {
+          const waiting = this.waitingForNetwork
+          const shouldRestart =
+            this.runtime.state.status === 'downloading' &&
+            !this.runtime.stop.signal.aborted &&
+            this.stopReason !== 'cancel'
+          this.restartPending = false
+          if (shouldRestart) {
+            this.resetRunState()
+            // While waiting for a network the native operation stays stopped (no streams) until
+            // the manager's reconcile sees a usable network again.
+            if (!waiting) this.reconcile()
+          } else {
+            this.waitingForNetwork = false
+          }
+        }
       }
     }
     this.worker = run()
@@ -439,9 +607,10 @@ export class RustHttpTransfer implements Transfer {
         status === 'cancelled' ||
         status === 'paused'
       ) {
-        if (status === 'completed' || status === 'cancelled') {
-          // Rust keeps checkpoint metadata on pause/error for resume. Cancellation is terminal for
-          // this manager runtime, which removes staging, so remove the now-orphaned checkpoint too.
+        if (status === 'cancelled') {
+          // Cancellation is terminal for this manager runtime, which removes staging, so remove
+          // the now-orphaned checkpoint too. A completed checkpoint is kept until the manager
+          // publishes the file and removes the download folder, allowing publication retries.
           await this.cleanupMetadata()
         }
         return
@@ -461,8 +630,18 @@ export class RustHttpTransfer implements Transfer {
     // resurrect progress after the manager or adapter has committed cancellation.
     this.lastSnapshot = snapshot
     if (this.runtime.state.status === 'cancelled' || this.stopReason === 'cancel') return
+    // Waiting for a network to come back: the native operation was checkpointed and stopped.
+    // Keep the visible checkpoint exactly where the network went away; anything written between
+    // that observation and the stop is picked up from the native checkpoint on resume.
+    if (this.waitingForNetwork && this.restartPending && snapshot.status === 'paused') return
     const { state } = this.runtime
-    if (snapshot.total !== undefined && snapshot.total !== null) {
+    // A request started with totalBytes 0 means the size was unknown (or an empty file). Keep
+    // that representation instead of replacing it with the engine's final byte count at the end.
+    if (
+      snapshot.total !== undefined &&
+      snapshot.total !== null &&
+      this.runtime.requestPayload.totalBytes !== 0
+    ) {
       state.totalBytes = snapshot.total
     }
 
@@ -489,14 +668,102 @@ export class RustHttpTransfer implements Transfer {
       }
     }
 
-    // Connection/stream state and meters.
-    const activeIds = new Set<number>()
+    // Connection/stream state and meters. Release slots whose native worker finished so a new
+    // per-block worker can take over the same visible stream. A worker that ended while its
+    // block waits out a retry/refresh keeps its slot in the retrying state, held for that block.
+    const running = snapshot.status === 'running'
+    const activeWorkerIds = new Set(snapshot.connections.map((connection) => connection.workerId))
+    const clearHeld = (stream: HttpStreamState): void => {
+      stream.currentBlockIndex = undefined
+      stream.hedge = undefined
+      stream.split = undefined
+    }
+    const segmentFor = (
+      blockIndex: number | undefined
+    ): NativeDownloadSnapshot['segments'][number] | undefined =>
+      blockIndex === undefined
+        ? undefined
+        : snapshot.segments.find((entry) => entry.index === blockIndex)
+    const markRetrying = (slot: number, stream: HttpStreamState, heldBlock: number): void => {
+      stream.status = 'retrying'
+      clearHeld(stream)
+      this.retryingSlots.set(slot, heldBlock)
+    }
+    for (const [nativeId, slot] of this.connectionSlots) {
+      if (activeWorkerIds.has(nativeId)) continue
+      this.connectionSlots.delete(nativeId)
+      if (this.slotOwners.get(slot) === nativeId) this.slotOwners.delete(slot)
+      this.connectionBytes.delete(slot)
+      const stream = this.streams.get(slot)
+      if (!stream || stream.status !== 'downloading') continue
+      const heldBlock = stream.currentBlockIndex
+      if (snapshot.status === 'paused') {
+        stream.status = 'paused'
+        clearHeld(stream)
+      } else if (snapshot.status === 'cancelled') {
+        stream.status = 'cancelled'
+        clearHeld(stream)
+      } else if (!running) {
+        stream.status = 'completed'
+        clearHeld(stream)
+      } else {
+        const segment = segmentFor(heldBlock)
+        if (
+          heldBlock !== undefined &&
+          segment &&
+          segment.status !== 'completed' &&
+          segment.attempts > 0
+        ) {
+          markRetrying(slot, stream, heldBlock)
+        } else {
+          stream.status = 'completed'
+          clearHeld(stream)
+        }
+      }
+    }
+    if (!running) this.retryingSlots.clear()
+
+    const activeSlots = new Set<number>()
     for (const connection of snapshot.connections) {
-      activeIds.add(connection.workerId)
-      let stream = this.streams.get(connection.workerId)
+      let slot = this.connectionSlots.get(connection.workerId)
+      let reused = false
+      if (slot === undefined) {
+        let retrySlot: number | undefined
+        if (connection.blockIndex !== undefined) {
+          for (const [candidate, blockIndex] of this.retryingSlots) {
+            if (blockIndex === connection.blockIndex && !this.slotOwners.has(candidate)) {
+              retrySlot = candidate
+              break
+            }
+          }
+        }
+        if (retrySlot !== undefined) {
+          slot = retrySlot
+          this.retryingSlots.delete(slot)
+          reused = true
+        } else {
+          const free = [...this.streams.values()]
+            .filter(
+              (candidate) =>
+                !this.slotOwners.has(candidate.id) && !this.retryingSlots.has(candidate.id)
+            )
+            .sort(
+              (left, right) =>
+                Number(right.interfaceId === connection.networkId) -
+                  Number(left.interfaceId === connection.networkId) || left.id - right.id
+            )[0]
+          slot = free ? free.id : this.nextSlotId++
+          reused = true
+        }
+        this.connectionSlots.set(connection.workerId, slot)
+        this.slotOwners.set(slot, connection.workerId)
+        this.connectionBytes.delete(slot)
+      }
+      activeSlots.add(slot)
+      let stream = this.streams.get(slot)
       if (!stream) {
         stream = {
-          id: connection.workerId,
+          id: slot,
           interfaceId: connection.networkId,
           rangeStart: connection.rangeStart ?? 0,
           rangeEnd: connection.rangeEnd ?? null,
@@ -505,41 +772,179 @@ export class RustHttpTransfer implements Transfer {
           status: 'downloading',
           currentBlockIndex: connection.blockIndex
         }
-        this.streams.set(connection.workerId, stream)
+        this.streams.set(slot, stream)
       } else {
-        stream.interfaceId = connection.networkId
+        if (reused || stream.interfaceId !== connection.networkId) {
+          stream.interfaceId = connection.networkId
+          stream.rangeStart = connection.rangeStart ?? 0
+          stream.rangeEnd = connection.rangeEnd ?? null
+        }
         stream.bytesDownloaded = connection.bytesReceived
         stream.status = 'downloading'
         stream.currentBlockIndex = connection.blockIndex
       }
-      const previous = this.connectionBytes.get(connection.workerId) ?? 0
+      const previous = this.connectionBytes.get(slot) ?? 0
       if (connection.bytesReceived > previous) {
-        let meter = this.runtime.meters.connections.get(connection.workerId)
+        let meter = this.runtime.meters.connections.get(slot)
         if (!meter) {
           meter = new Meter()
-          this.runtime.meters.connections.set(connection.workerId, meter)
+          this.runtime.meters.connections.set(slot, meter)
         }
         meter.add(connection.bytesReceived - previous)
-        this.connectionBytes.set(connection.workerId, connection.bytesReceived)
+        this.connectionBytes.set(slot, connection.bytesReceived)
       }
     }
     for (const stream of this.streams.values()) {
-      if (stream.status === 'downloading' && !activeIds.has(stream.id)) {
-        if (snapshot.status === 'completed') stream.status = 'completed'
-        else if (snapshot.status === 'paused' || this.runtime.state.status === 'paused') {
+      if (stream.status === 'downloading' && !activeSlots.has(stream.id)) {
+        const heldBlock = stream.currentBlockIndex
+        if (snapshot.status === 'paused' || this.runtime.state.status === 'paused') {
           stream.status = 'paused'
+          clearHeld(stream)
         } else if (snapshot.status === 'cancelled') {
           stream.status = 'cancelled'
-        } else {
+          clearHeld(stream)
+        } else if (!running) {
           stream.status = 'completed'
+          clearHeld(stream)
+        } else {
+          const segment = segmentFor(heldBlock)
+          if (
+            heldBlock !== undefined &&
+            segment &&
+            segment.status !== 'completed' &&
+            segment.attempts > 0
+          ) {
+            markRetrying(stream.id, stream, heldBlock)
+          } else {
+            stream.status = 'completed'
+            clearHeld(stream)
+          }
         }
-        stream.currentBlockIndex = undefined
-        stream.hedge = undefined
-        stream.split = undefined
       }
     }
-    const streams = [...this.streams.values()].slice(-MAX_STREAMS)
+    if (running) {
+      // A retrying slot might have had its block completed by another worker between polls; do
+      // not leave its stream stuck in the retrying state for the rest of the download.
+      for (const [slot, blockIndex] of [...this.retryingSlots]) {
+        if (this.slotOwners.has(slot)) continue
+        const segment = segmentFor(blockIndex)
+        if (segment && segment.status !== 'completed') continue
+        const stream = this.streams.get(slot)
+        if (stream && stream.status === 'retrying') {
+          stream.status = 'completed'
+          clearHeld(stream)
+        }
+        this.retryingSlots.delete(slot)
+      }
+      // A block waiting out a retry/refresh backoff must be visible as a retrying stream even
+      // if no polled snapshot ever caught its worker while it was active (very fast blocks).
+      const represented = new Set(this.retryingSlots.values())
+      for (const segment of snapshot.segments) {
+        if (
+          segment.status === 'completed' ||
+          segment.status === 'downloading' ||
+          segment.attempts === 0 ||
+          represented.has(segment.index)
+        ) {
+          continue
+        }
+        let slot: number
+        const free = [...this.streams.values()]
+          .filter(
+            (candidate) =>
+              candidate.status !== 'retrying' &&
+              !this.slotOwners.has(candidate.id) &&
+              !this.retryingSlots.has(candidate.id)
+          )
+          .sort((left, right) => right.id - left.id)[0]
+        if (free) {
+          slot = free.id
+        } else {
+          slot = this.nextSlotId++
+        }
+        const interfaceId =
+          segment.interfaceId ??
+          state.networks.find((network) => network.enabled)?.id ??
+          state.networks[0]?.id ??
+          ''
+        const stream: HttpStreamState = {
+          id: slot,
+          interfaceId,
+          rangeStart: segment.rangeStart,
+          rangeEnd: segment.rangeEnd ?? null,
+          bytesDownloaded: segment.bytesDownloaded,
+          speedBytesPerSec: 0,
+          status: 'retrying'
+        }
+        this.streams.set(slot, stream)
+        this.retryingSlots.set(slot, segment.index)
+        represented.add(segment.index)
+      }
+    }
+    if (!running) {
+      for (const stream of this.streams.values()) {
+        if (stream.status !== 'retrying') continue
+        stream.status =
+          snapshot.status === 'paused' || this.runtime.state.status === 'paused'
+            ? 'paused'
+            : snapshot.status === 'cancelled'
+              ? 'cancelled'
+              : 'completed'
+        clearHeld(stream)
+      }
+    }
+    // A download fast enough to finish before the first running snapshot was polled never
+    // created visible slots. Preserve its concurrency as completed streams, like the reference
+    // backend's persistent stream rows.
+    if (snapshot.status === 'completed' && this.streams.size === 0) {
+      const count = Math.max(0, Math.min(MAX_STREAMS, snapshot.peakConnections))
+      const withBytes = snapshot.networks.filter((network) => network.bytesDownloaded > 0)
+      const pool = withBytes.length > 0 ? withBytes : snapshot.networks
+      for (let index = 0; index < count; index++) {
+        const id = index + 1
+        const interfaceId =
+          pool.length > 0
+            ? pool[index % pool.length].id
+            : (state.networks.find((network) => network.enabled)?.id ?? state.networks[0]?.id ?? '')
+        this.streams.set(id, {
+          id,
+          interfaceId,
+          rangeStart: 0,
+          rangeEnd: snapshot.total ?? null,
+          bytesDownloaded: 0,
+          speedBytesPerSec: 0,
+          status: 'completed'
+        })
+      }
+    }
+    const allStreams = [...this.streams.values()]
+    let streams = allStreams.slice(-MAX_STREAMS)
+    if (allStreams.length > MAX_STREAMS) {
+      // Keep active and retrying streams even when old completed rows push the list over the
+      // visible cap; only then drop the oldest idle rows and purge every map pointing at them.
+      const mustKeep = new Set<number>([...activeSlots, ...this.retryingSlots.keys()])
+      streams = allStreams
+        .sort(
+          (left, right) =>
+            Number(mustKeep.has(right.id)) - Number(mustKeep.has(left.id)) || right.id - left.id
+        )
+        .slice(0, MAX_STREAMS)
+        .sort((left, right) => left.id - right.id)
+    }
     this.streams = new Map(streams.map((stream) => [stream.id, stream]))
+    const keptSlots = new Set(streams.map((stream) => stream.id))
+    for (const slot of [...this.retryingSlots.keys()]) {
+      if (!keptSlots.has(slot)) this.retryingSlots.delete(slot)
+    }
+    for (const slot of [...this.slotOwners.keys()]) {
+      if (!keptSlots.has(slot)) this.slotOwners.delete(slot)
+    }
+    for (const slot of [...this.connectionBytes.keys()]) {
+      if (!keptSlots.has(slot)) this.connectionBytes.delete(slot)
+    }
+    for (const [workerId, slot] of [...this.connectionSlots]) {
+      if (!keptSlots.has(slot)) this.connectionSlots.delete(workerId)
+    }
     state.streams = streams
     state.peakStreams = Math.max(
       state.peakStreams,
@@ -583,14 +988,18 @@ export class RustHttpTransfer implements Transfer {
   private updateBlocks(snapshot: NativeDownloadSnapshot): void {
     const { state, blocks } = this.runtime
     const completed = snapshot.status === 'completed'
+    const terminalPending = snapshot.status === 'paused' || snapshot.status === 'cancelled'
     const creditedIntervals: Array<{ start: number; end: number; network?: string }> = []
     const disjointBlocks = [...blocks].sort((a, b) => a.rangeStart - b.rangeStart)
+    const knownTotal = snapshot.total ?? (state.totalBytes || undefined)
+    const fallbackInterface =
+      state.networks.find((network) => network.enabled)?.id ?? state.networks[0]?.id
     for (const block of disjointBlocks) {
-      const knownTotal = snapshot.total ?? (state.totalBytes || undefined)
       const end = block.rangeEnd ?? (knownTotal === undefined ? undefined : knownTotal - 1)
       const length = end === undefined ? undefined : Math.max(0, end - block.rangeStart + 1)
       const byInterface: Record<string, number> = {}
       let downloaded = 0
+      const overlapping: typeof snapshot.segments = []
       for (const segment of snapshot.segments) {
         // Native segment bytes are the durable prefix at this absolute range. Union each
         // intersection before crediting it because malformed/older snapshots can overlap; in-flight
@@ -603,6 +1012,7 @@ export class RustHttpTransfer implements Transfer {
           segmentEnd ?? Number.MAX_SAFE_INTEGER
         )
         if (overlapStart > overlapEnd) continue
+        overlapping.push(segment)
         const prefixEnd = segment.rangeStart + Math.max(0, segment.bytesDownloaded) - 1
         const prefixStart = Math.max(block.rangeStart, segment.rangeStart)
         const prefixStop = Math.min(overlapEnd, prefixEnd)
@@ -640,31 +1050,46 @@ export class RustHttpTransfer implements Transfer {
         length === undefined
           ? Math.min(downloaded, snapshot.received)
           : Math.min(downloaded, length)
-      block.bytesDownloaded = completed && length !== undefined ? length : bounded
-      block.bytesByInterface = byInterface
+      let bytes = completed && length !== undefined ? length : bounded
       const fullyCompletedByNative =
         length !== undefined &&
-        block.bytesDownloaded >= length &&
-        snapshot.segments
-          .filter((segment) => {
-            const segmentEnd =
-              segment.rangeEnd ?? (knownTotal === undefined ? undefined : knownTotal - 1)
-            return (
-              segment.rangeStart <= (end ?? Number.MAX_SAFE_INTEGER) &&
-              (segmentEnd ?? Number.MAX_SAFE_INTEGER) >= block.rangeStart
-            )
-          })
-          .every((segment) => segment.status === 'completed')
+        bytes >= length &&
+        overlapping.length > 0 &&
+        overlapping.every((segment) => segment.status === 'completed')
       if (completed || fullyCompletedByNative) {
         block.status = 'completed'
-        if (length !== undefined) block.bytesDownloaded = length
-      } else if (snapshot.status === 'paused' || snapshot.status === 'cancelled') {
+        if (length !== undefined) bytes = length
+      } else if (terminalPending) {
         block.status = 'pending'
-      } else if (block.bytesDownloaded > 0 || snapshot.status === 'running') {
+      } else if (overlapping.some((segment) => segment.status === 'downloading')) {
         block.status = 'downloading'
       } else {
         block.status = 'pending'
       }
+      // The manager's invariant is that every block's attribution adds up to its bytes. Native
+      // segments carry the delivering network; a historical segment without an owner (or a
+      // completed file whose segment rows were collapsed) falls back to the block's network or
+      // the download's first network so the sum always matches.
+      let attributed = Object.values(byInterface).reduce((sum, value) => sum + value, 0)
+      if (attributed < bytes) {
+        const owner =
+          overlapping.find((segment) => segment.interfaceId)?.interfaceId ?? fallbackInterface
+        if (owner) {
+          byInterface[owner] = (byInterface[owner] ?? 0) + (bytes - attributed)
+          attributed = bytes
+        }
+      } else if (attributed > bytes) {
+        let excess = attributed - bytes
+        for (const key of Object.keys(byInterface).reverse()) {
+          if (excess <= 0) break
+          const take = Math.min(byInterface[key], excess)
+          byInterface[key] -= take
+          excess -= take
+          if (byInterface[key] === 0) delete byInterface[key]
+        }
+      }
+      block.bytesDownloaded = bytes
+      block.bytesByInterface = byInterface
     }
   }
 }
@@ -680,11 +1105,11 @@ export function rustHttpTransferSupported(request: StartHttpDownloadRequest): {
     if (
       !Number.isInteger(request.streamsPerNetwork) ||
       request.streamsPerNetwork < 1 ||
-      request.streamsPerNetwork > 16
+      request.streamsPerNetwork > 32
     ) {
       return {
         supported: false,
-        reason: 'streamsPerNetwork is outside the Rust backend limit (1 through 16)'
+        reason: 'streamsPerNetwork is outside the Rust backend limit (1 through 32)'
       }
     }
   }

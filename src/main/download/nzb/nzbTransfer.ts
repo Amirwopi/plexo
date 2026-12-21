@@ -286,6 +286,13 @@ export class NzbTransfer implements Transfer {
     return this.workers.values()
   }
 
+  /** NZB transfers keep no backend checkpoint beside the published file. */
+  // eslint-disable-next-line @typescript-eslint/no-empty-function
+  published(): void {}
+
+  // eslint-disable-next-line @typescript-eslint/no-empty-function
+  discardCheckpoint(): void {}
+
   abort(): void {
     for (const connection of this.connections.values()) connection.controller.abort()
   }

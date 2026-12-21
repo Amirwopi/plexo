@@ -11,6 +11,12 @@ test.use({
   }
 })
 
+// The delay is injected into Node's fs.WriteStream, which the TypeScript transfer uses; the
+// native engine writes through Tokio file descriptors, so this exercises the reference backend.
+test.beforeEach(async ({ plexo }) => {
+  await plexo.api.updateSettings({ httpBackend: 'typescript' })
+})
+
 test('a disk-held range is not fetched again while other streams finish @smoke', async ({
   plexo,
   serve

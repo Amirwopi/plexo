@@ -114,8 +114,8 @@ export function ProxyProfilesPage(): React.JSX.Element {
       <header>
         <h2 className="font-semibold">Proxy profiles</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Manage saved HTTP and SOCKS5 configuration. Profiles are not currently used to route
-          downloads. Validation checks fields only; no connection test is available.
+          Manage saved HTTP, HTTPS, SOCKS4 and SOCKS5 proxy profiles. Validation checks fields only;
+          credentials stay encrypted in the main process and are never shown here.
         </p>
       </header>
       {error && (
@@ -187,9 +187,11 @@ export function ProxyProfilesPage(): React.JSX.Element {
               aria-label="Proxy protocol"
               className="h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground"
               value={draft.type}
-              onChange={(event) => field({ type: event.target.value as 'http' | 'socks5' })}
+              onChange={(event) => field({ type: event.target.value as ProxyProfileInput['type'] })}
             >
               <option value="http">HTTP</option>
+              <option value="https">HTTPS</option>
+              <option value="socks4">SOCKS4</option>
               <option value="socks5">SOCKS5</option>
             </select>
           </label>

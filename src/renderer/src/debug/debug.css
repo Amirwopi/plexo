@@ -1,0 +1,294 @@
+/* Advanced Debug window: always-dark developer console built on main.css's Tailwind theme tokens.
+   Overriding the tokens on .dbg-shell keeps every Tailwind utility (bg-card, border-border,
+   text-muted-foreground, …) consistent with the app's dark palette without following the OS theme. */
+.dbg-shell {
+  color-scheme: dark;
+  --bg: #131518;
+  --bg-secondary: #191c20;
+  --bg-tertiary: #1f2328;
+  --input-bg: #101317;
+  --track-bg: #262b31;
+
+  --text: #e8e6e1;
+  --text-secondary: #b4b9c1;
+  --text-tertiary: #9198a2;
+
+  --border: #2a2f36;
+  --border-subtle: #20242a;
+  --border-strong: #363c45;
+  --scrollbar-thumb: #3b424c;
+
+  --color-accent: #d8a44c;
+  --color-accent-onsolid: #1b1408;
+  --color-success: #58b7a6;
+  --color-danger: #f08a8a;
+}
+
+.dbg-shell ::selection {
+  background: rgba(216, 164, 76, 0.3);
+}
+
+@layer components {
+  .dbg-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    height: 1.75rem;
+    padding: 0 0.625rem;
+    border-radius: 0.45rem;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-tertiary);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    user-select: none;
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      color 120ms ease;
+  }
+
+  .dbg-btn:hover:not(:disabled) {
+    background: #282d34;
+    border-color: #46505c;
+  }
+
+  .dbg-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px rgba(216, 164, 76, 0.55);
+  }
+
+  .dbg-btn:disabled {
+    opacity: 0.45;
+  }
+
+  .dbg-btn[aria-pressed='true'] {
+    border-color: rgba(216, 164, 76, 0.55);
+    background: rgba(216, 164, 76, 0.14);
+    color: #f1c77f;
+  }
+
+  .dbg-btn--danger:hover:not(:disabled) {
+    border-color: rgba(240, 120, 120, 0.55);
+    background: rgba(240, 120, 120, 0.14);
+    color: #ffb0b0;
+  }
+
+  .dbg-btn--active {
+    border-color: rgba(216, 164, 76, 0.55);
+    background: rgba(216, 164, 76, 0.14);
+    color: #f1c77f;
+  }
+
+  .dbg-input {
+    height: 1.75rem;
+    border-radius: 0.45rem;
+    border: 1px solid var(--border-strong);
+    background: var(--input-bg);
+    padding: 0 0.6rem;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text);
+    outline: none;
+    user-select: text;
+  }
+
+  .dbg-input::placeholder {
+    color: var(--text-tertiary);
+  }
+
+  .dbg-input:focus {
+    border-color: rgba(216, 164, 76, 0.65);
+    box-shadow: 0 0 0 2px rgba(216, 164, 76, 0.18);
+  }
+
+  .dbg-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    border: 1px solid transparent;
+    border-radius: 9999px;
+    padding: 0.1rem 0.5rem;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    line-height: 1.45;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .dbg-pill--ok {
+    color: #7ad3c1;
+    background: rgba(88, 183, 166, 0.13);
+    border-color: rgba(88, 183, 166, 0.34);
+  }
+
+  .dbg-pill--warn {
+    color: #f0c27a;
+    background: rgba(216, 164, 76, 0.13);
+    border-color: rgba(216, 164, 76, 0.36);
+  }
+
+  .dbg-pill--bad {
+    color: #ffa2a2;
+    background: rgba(240, 120, 120, 0.13);
+    border-color: rgba(240, 120, 120, 0.36);
+  }
+
+  .dbg-pill--info {
+    color: #8fcdea;
+    background: rgba(108, 178, 220, 0.12);
+    border-color: rgba(108, 178, 220, 0.32);
+  }
+
+  .dbg-pill--neutral {
+    color: var(--text-secondary);
+    background: rgba(160, 168, 178, 0.08);
+    border-color: rgba(160, 168, 178, 0.22);
+  }
+
+  .dbg-pill--accent {
+    color: #f1c77f;
+    background: rgba(216, 164, 76, 0.13);
+    border-color: rgba(216, 164, 76, 0.38);
+  }
+
+  .dbg-level {
+    border: 1px solid transparent;
+    border-radius: 0.25rem;
+  }
+
+  .dbg-level--error {
+    color: #ff9b9b;
+    background: rgba(240, 110, 110, 0.14);
+    border-color: rgba(240, 110, 110, 0.32);
+  }
+
+  .dbg-level--warn {
+    color: #f0c27a;
+    background: rgba(216, 164, 76, 0.14);
+    border-color: rgba(216, 164, 76, 0.32);
+  }
+
+  .dbg-level--info {
+    color: #8fcdea;
+    background: rgba(108, 178, 220, 0.13);
+    border-color: rgba(108, 178, 220, 0.3);
+  }
+
+  .dbg-level--log {
+    color: #83d1b4;
+    background: rgba(88, 183, 166, 0.12);
+    border-color: rgba(88, 183, 166, 0.3);
+  }
+
+  .dbg-level--debug {
+    color: #a3aab4;
+    background: rgba(140, 148, 160, 0.12);
+    border-color: rgba(140, 148, 160, 0.26);
+  }
+
+  .dbg-log-row {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    cursor: default;
+    user-select: text;
+  }
+
+  .dbg-log-row--expandable:hover {
+    background: rgba(255, 255, 255, 0.04);
+  }
+
+  .dbg-log-row:focus-visible {
+    outline: none;
+    background: rgba(216, 164, 76, 0.09);
+    box-shadow: inset 2px 0 0 var(--color-accent);
+  }
+
+  .dbg-detail-pre {
+    border-radius: 0.45rem;
+    border: 1px solid var(--border-subtle);
+    border-left: 2px solid rgba(216, 164, 76, 0.55);
+    background: #0e1114;
+    padding: 0.6rem 0.75rem;
+    color: #c9d1d9;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
+  .dbg-json-details > summary {
+    list-style: none;
+  }
+
+  .dbg-json-details > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .dbg-json-details > summary::before {
+    content: '▸';
+    display: inline-block;
+    width: 0.9em;
+    color: var(--text-tertiary);
+  }
+
+  .dbg-json-details[open] > summary::before {
+    content: '▾';
+  }
+
+  .dbg-scroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .dbg-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .dbg-scroll::-webkit-scrollbar-thumb {
+    border-radius: 9999px;
+    background-color: var(--scrollbar-thumb);
+  }
+
+  .dbg-dot {
+    display: inline-block;
+    width: 0.4rem;
+    height: 0.4rem;
+    border-radius: 9999px;
+    background: var(--text-tertiary);
+  }
+
+  .dbg-live .dbg-dot {
+    background: #58b7a6;
+    box-shadow: 0 0 0 3px rgba(88, 183, 166, 0.16);
+    animation: dbg-pulse 2.2s ease-in-out infinite;
+  }
+
+  .dbg-paused .dbg-dot {
+    background: #d8a44c;
+    box-shadow: 0 0 0 3px rgba(216, 164, 76, 0.15);
+  }
+
+  .dbg-offline .dbg-dot {
+    background: #f08a8a;
+  }
+}
+
+@keyframes dbg-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}

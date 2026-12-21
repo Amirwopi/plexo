@@ -489,4 +489,152 @@ export async function runAdapterCases(RustHttpTransfer, io) {
     assert.equal(f.runtime.state.bytesDownloaded, 24)
     assert.ok(f.runtime.state.bytesDownloaded <= 64)
   }
+  // Selection changes while running restart the native operation from its checkpoint with the
+  // new network set instead of failing the download.
+  {
+    const f = fixture(RustHttpTransfer)
+    const second = {
+      id: 'second-network',
+      status: 'on',
+      enabled: true,
+      bytesDownloaded: 0,
+      retries: 0
+    }
+    f.runtime.state.networks.push(second)
+    f.host.networks.current.push({ id: 'second-network', device: 'OS-Interface-B' })
+    f.host.networks.find = (id) => f.host.networks.current.find((entry) => entry.id === id)
+    const requests = []
+    f.api.start = async (request) => {
+      eventsStart(f)
+      requests.push(request)
+      return `native-${requests.length}`
+    }
+    await start(f)
+    for (let i = 0; i < 20 && requests.length === 0; i++) await turn()
+    assert.equal(requests.length, 1)
+    assert.deepEqual(requests[0].networks.map((network) => network.id).sort(), [
+      'app-network',
+      'second-network'
+    ])
+    second.enabled = false
+    f.transfer.reconcile()
+    // The poll loop sleeps 50 ms between snapshots; wait real time for the paused snapshot to
+    // settle and the restart to launch.
+    for (let i = 0; i < 100 && requests.length < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.equal(requests.length, 2)
+    assert.equal(f.events.failures.length, 0)
+    assert.equal(f.events.pause, 1)
+    assert.deepEqual(
+      requests[1].networks.map((network) => network.id),
+      ['app-network']
+    )
+    await settleWorker(f)
+  }
+  // Verified relink forwards the flag; forced relink drops the native checkpoint first.
+  {
+    const f = fixture(RustHttpTransfer)
+    let request
+    f.api.start = async (value) => {
+      request = value
+      return 'native-1'
+    }
+    f.api.snapshot = async () => snapshot('completed')
+    f.transfer.relinkChanged(false)
+    await start(f)
+    await settleWorker(f)
+    assert.equal(request.verifiedRelink, true)
+
+    const meta = join(temp, 'forced-relink.meta.json')
+    await writeFile(meta, '{}')
+    const forced = fixture(RustHttpTransfer, { stagingPath: join(temp, 'forced-relink') })
+    let forcedRequest
+    forced.api.start = async (value) => {
+      forcedRequest = value
+      return 'native-2'
+    }
+    forced.api.snapshot = async () => snapshot('completed')
+    forced.transfer.relinkChanged(true)
+    await start(forced)
+    await settleWorker(forced)
+    assert.equal(forcedRequest.verifiedRelink, false)
+    await stat(meta).then(
+      () => assert.fail('forced relink kept stale native checkpoint'),
+      () => {}
+    )
+  }
+  // The manager's verified probe is forwarded for known-size downloads so the engine does not
+  // spend single-use links twice; zero/unknown sizes fall back to the native probe.
+  {
+    const f = fixture(RustHttpTransfer)
+    f.runtime.requestPayload = {
+      ...f.runtime.requestPayload,
+      totalBytes: 4096,
+      supportsRanges: true,
+      etag: '"probe-etag"',
+      lastModified: 'Mon, 01 Jan 2024 00:00:00 GMT',
+      suggestedFileName: 'probe.bin'
+    }
+    let request
+    f.api.start = async (value) => {
+      request = value
+      return 'native-1'
+    }
+    f.api.snapshot = async () => snapshot('completed')
+    await start(f)
+    await settleWorker(f)
+    assert.equal(request.probe.finalUrl, 'http://example.test/data')
+    assert.equal(request.probe.supportsRanges, true)
+    assert.equal(request.probe.totalBytes, 4096)
+    assert.equal(request.probe.etag, '"probe-etag"')
+    assert.equal(request.probe.status, 206)
+
+    const unknown = fixture(RustHttpTransfer)
+    unknown.runtime.requestPayload = { ...unknown.runtime.requestPayload, totalBytes: 0 }
+    let unknownRequest
+    unknown.api.start = async (value) => {
+      unknownRequest = value
+      return 'native-2'
+    }
+    unknown.api.snapshot = async () => snapshot('completed')
+    await start(unknown)
+    await settleWorker(unknown)
+    assert.equal(unknownRequest.probe, undefined)
+  }
+  // Picked stream counts up to TS's 32 are accepted; completed transfers keep their checkpoint
+  // until the manager publishes/removes the download folder.
+  {
+    const f = fixture(RustHttpTransfer)
+    f.runtime.requestPayload.streamsPerNetwork = 24
+    let request
+    f.api.start = async (value) => {
+      request = value
+      return 'native-1'
+    }
+    f.api.snapshot = async () => snapshot('completed')
+    await start(f)
+    await settleWorker(f)
+    assert.equal(request.streamsPerNetwork, 24)
+    assert.equal(request.maxConnections, 24)
+
+    const kept = fixture(RustHttpTransfer, { stagingPath: join(temp, 'completed-keep') })
+    const meta = join(temp, 'completed-keep.meta.json')
+    await writeFile(meta, '{}')
+    kept.api.snapshot = async () => snapshot('completed')
+    await start(kept)
+    await settleWorker(kept)
+    await turn()
+    assert.equal(
+      await stat(meta).then(
+        () => true,
+        () => false
+      ),
+      true
+    )
+  }
+}
+
+function eventsStart(f) {
+  f.events.start++
 }

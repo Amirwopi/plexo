@@ -68,7 +68,11 @@ pub async fn probe(request: &ProbeRequest) -> Result<ProbeResult, HttpError> {
             .as_deref()
             .is_some_and(is_empty_content_range)
     } else if attempt.status == 206 {
-        match attempt.content_range.as_deref().and_then(parse_content_range) {
+        match attempt
+            .content_range
+            .as_deref()
+            .and_then(parse_content_range)
+        {
             Some(range) => range.start != 0 || range.total.is_none(),
             None => true,
         }
@@ -88,7 +92,8 @@ pub async fn probe(request: &ProbeRequest) -> Result<ProbeResult, HttpError> {
         .await?;
     }
 
-    if (200..=299).contains(&attempt.status) && is_html_content_type(attempt.content_type.as_deref())
+    if (200..=299).contains(&attempt.status)
+        && is_html_content_type(attempt.content_type.as_deref())
     {
         return Err(HttpError::new(
             "ERR_HTML_RESPONSE",
@@ -146,13 +151,36 @@ pub async fn probe(request: &ProbeRequest) -> Result<ProbeResult, HttpError> {
                 ));
             }
             let total = range.total;
-            let supports = total.is_some() && range.end <= 1023;
+            // Some hosts (Cloudflare-fronted file hosts among them) put the end of the *file* in
+            // Content-Range while setting Content-Length to the 1024 bytes actually sent. Trust
+            // Content-Length when it proves only the probe range was served.
+            let supports =
+                total.is_some() && (range.end <= 1023 || attempt.content_length == Some(1024));
             result.total_bytes = total;
             result.supports_ranges = supports;
             result.accepts_ranges = supports || attempt.accept_ranges;
             result.empty_file = total == Some(0);
             if supports && result.etag.is_some() && total.unwrap_or(0) > 2048 {
-                if let Ok(second) = fetch_attempt(
+                // Tell per-range ETags (pCloud: every range has its own label) apart from a load
+                // balancer alternating labels per request. Re-fetch the first range: a stable
+                // first-range ETag plus a different second-range ETag means per-range labels;
+                // otherwise the original ETag stays usable for change detection.
+                let original = result
+                    .etag
+                    .as_deref()
+                    .map(crate::range::normalize_etag)
+                    .unwrap_or_default();
+                let again = fetch_attempt(
+                    &client,
+                    &url,
+                    Some(PROBE_RANGE),
+                    browser,
+                    headers,
+                    max_redirects,
+                    stall_timeout,
+                )
+                .await;
+                let second = fetch_attempt(
                     &client,
                     &url,
                     Some(PROBE_SECOND_RANGE),
@@ -161,21 +189,34 @@ pub async fn probe(request: &ProbeRequest) -> Result<ProbeResult, HttpError> {
                     max_redirects,
                     stall_timeout,
                 )
-                .await
-                {
-                    if second.status == 206 {
-                        if let Some(range) = second
-                            .content_range
-                            .as_deref()
-                            .and_then(parse_content_range)
-                        {
-                            if range.start == 1024 && second.etag != result.etag {
-                                // Servers such as pCloud attach a different ETag to each range;
-                                // such a value cannot be used to detect a changed file.
-                                result.etag = None;
-                            }
-                        }
-                    }
+                .await;
+                let again_matches = matches!(
+                    again,
+                    Ok(ref attempt)
+                        if attempt.status == 206
+                            && attempt
+                                .etag
+                                .as_deref()
+                                .map(crate::range::normalize_etag)
+                                .as_deref()
+                                == Some(original.as_str())
+                );
+                let second_differs = matches!(
+                    second,
+                    Ok(ref attempt)
+                        if attempt.status == 206
+                            && attempt
+                                .content_range
+                                .as_deref()
+                                .and_then(parse_content_range)
+                                .is_some_and(|range| range.start == 1024)
+                            && attempt.etag.as_deref().is_some_and(|etag| {
+                                !crate::range::normalize_etag(etag).is_empty()
+                                    && crate::range::normalize_etag(etag) != original
+                            })
+                );
+                if again_matches && second_differs {
+                    result.etag = None;
                 }
             }
             Ok(result)

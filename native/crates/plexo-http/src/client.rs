@@ -1,8 +1,9 @@
 use std::{
+    collections::HashMap,
     error::Error as StdError,
     future::Future,
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll},
     time::Duration,
 };
@@ -11,17 +12,17 @@ use base64::Engine;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, Uri};
 use http_body_util::{BodyExt, Full};
-use hyper::body::Incoming;
+use hyper::{
+    body::Incoming,
+    client::conn::http1::{self, SendRequest},
+};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
-use hyper_util::{
-    client::legacy::{connect::Connection, Client},
-    rt::{TokioExecutor, TokioIo},
-};
+use hyper_util::{client::legacy::connect::Connection, rt::TokioIo};
 use plexo_network::{
-    connect_bound, resolve_host, ConnectOptions, IpFamily, NetworkError, NetworkErrorCode,
+    ConnectOptions, IpFamily, NetworkError, NetworkErrorCode, connect_bound, resolve_host,
 };
-use rustls::{ClientConfig, RootCertStore};
 use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, RootCertStore};
 use thiserror::Error;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
@@ -59,13 +60,6 @@ impl ConnectFailure {
     fn proxy(detail: impl Into<String>) -> Self {
         Self {
             code: NetworkErrorCode::ProxyRouteFailed.as_str(),
-            detail: detail.into(),
-        }
-    }
-
-    fn invalid_interface(detail: impl Into<String>) -> Self {
-        Self {
-            code: NetworkErrorCode::InvalidInterface.as_str(),
             detail: detail.into(),
         }
     }
@@ -157,15 +151,14 @@ impl BoundConnector {
             plexo_network::validate_interface_name(interface)
                 .map_err(|error| HttpError::new(error.code.as_str(), error.detail))?;
         }
-        if let Some(local) = local_address {
-            if let Some(family) = network.family {
-                if IpFamily::of(&local) != family {
-                    return Err(HttpError::new(
-                        NetworkErrorCode::NoCompatibleRoute.as_str(),
-                        "selected source address does not match the selected address family",
-                    ));
-                }
-            }
+        if let Some(local) = local_address
+            && let Some(family) = network.family
+            && IpFamily::of(&local) != family
+        {
+            return Err(HttpError::new(
+                NetworkErrorCode::NoCompatibleRoute.as_str(),
+                "selected source address does not match the selected address family",
+            ));
         }
         if let Some(proxy) = &network.proxy {
             validate_proxy(proxy)?;
@@ -201,6 +194,12 @@ impl BoundConnector {
         let port = uri
             .port_u16()
             .unwrap_or(if scheme == "https" { 443 } else { 80 });
+        if port == 0 {
+            return Err(ConnectFailure {
+                code: "ERR_INVALID_URL",
+                detail: "request URL port must be between 1 and 65535".into(),
+            });
+        }
         if let Some(proxy) = &self.proxy {
             let tcp = self.connect_tcp(&proxy.host, proxy.port).await?;
             match proxy.kind {
@@ -210,7 +209,7 @@ impl BoundConnector {
                     Ok(BoundStream::new(stream))
                 }
                 ProxyKind::Https => {
-                    let tls = tls_connect_to_proxy(tcp, &proxy.host).await?;
+                    let tls = tls_connect_to_proxy(tcp, &proxy.host, self.options.timeout).await?;
                     let mut stream = tls;
                     http_connect(&mut stream, &host, port, proxy, self.options.timeout).await?;
                     Ok(BoundStream::new(stream))
@@ -286,16 +285,46 @@ impl Service<Uri> for BoundConnector {
 }
 
 fn validate_proxy(proxy: &ProxyConfig) -> Result<(), HttpError> {
-    if proxy.host.trim().is_empty() || proxy.host.len() > 255 || proxy.host.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+    if proxy.host.trim().is_empty()
+        || proxy.host.len() > 255
+        || proxy.host.bytes().any(|b| b <= 0x20 || b == 0x7f)
+    {
         return Err(HttpError::invalid_request("proxy host is invalid"));
     }
     if proxy.port == 0 {
-        return Err(HttpError::invalid_request("proxy port must be between 1 and 65535"));
+        return Err(HttpError::invalid_request(
+            "proxy port must be between 1 and 65535",
+        ));
     }
     for value in [&proxy.username, &proxy.password].into_iter().flatten() {
         if value.len() > 1024 || value.bytes().any(|b| b < 0x20 || b == 0x7f) {
             return Err(HttpError::invalid_request("proxy credentials are invalid"));
         }
+    }
+    match proxy.kind {
+        ProxyKind::Socks4 => {
+            if proxy
+                .username
+                .as_deref()
+                .is_some_and(|value| value.len() > 255)
+            {
+                return Err(HttpError::invalid_request(
+                    "SOCKS4 user name must not exceed 255 bytes",
+                ));
+            }
+        }
+        ProxyKind::Socks5 => {
+            if [&proxy.username, &proxy.password]
+                .into_iter()
+                .flatten()
+                .any(|value| value.len() > 255)
+            {
+                return Err(HttpError::invalid_request(
+                    "SOCKS5 credentials must not exceed 255 bytes",
+                ));
+            }
+        }
+        ProxyKind::Http | ProxyKind::Https => {}
     }
     Ok(())
 }
@@ -333,20 +362,22 @@ async fn http_connect<S: AsyncRead + AsyncWrite + Unpin>(
         stream
             .write_all(request.as_bytes())
             .await
-            .map_err(|error| ConnectFailure::proxy(format!("proxy CONNECT write failed: {error}")))?;
-        stream
-            .flush()
-            .await
-            .map_err(|error| ConnectFailure::proxy(format!("proxy CONNECT flush failed: {error}")))?;
+            .map_err(|error| {
+                ConnectFailure::proxy(format!("proxy CONNECT write failed: {error}"))
+            })?;
+        stream.flush().await.map_err(|error| {
+            ConnectFailure::proxy(format!("proxy CONNECT flush failed: {error}"))
+        })?;
         let mut response = Vec::with_capacity(256);
         while response.len() < 16_384 {
             let mut byte = [0u8; 1];
-            let read = stream
-                .read(&mut byte)
-                .await
-                .map_err(|error| ConnectFailure::proxy(format!("proxy CONNECT read failed: {error}")))?;
+            let read = stream.read(&mut byte).await.map_err(|error| {
+                ConnectFailure::proxy(format!("proxy CONNECT read failed: {error}"))
+            })?;
             if read == 0 {
-                return Err(ConnectFailure::proxy("proxy closed the connection during CONNECT"));
+                return Err(ConnectFailure::proxy(
+                    "proxy closed the connection during CONNECT",
+                ));
             }
             response.push(byte[0]);
             if response.ends_with(b"\r\n\r\n") {
@@ -354,16 +385,28 @@ async fn http_connect<S: AsyncRead + AsyncWrite + Unpin>(
             }
         }
         if !response.ends_with(b"\r\n\r\n") {
-            return Err(ConnectFailure::proxy("proxy CONNECT response headers were too large"));
+            return Err(ConnectFailure::proxy(
+                "proxy CONNECT response headers were too large",
+            ));
         }
         let text = String::from_utf8_lossy(&response);
         let status_line = text.lines().next().unwrap_or("");
         let mut parts = status_line.split_whitespace();
-        let _version = parts.next();
-        let status: u16 = parts
-            .next()
-            .and_then(|value| value.parse().ok())
-            .ok_or_else(|| ConnectFailure::proxy("proxy returned a malformed CONNECT status"))?;
+        let version = parts.next().unwrap_or("");
+        if !version.eq_ignore_ascii_case("HTTP/1.0") && !version.eq_ignore_ascii_case("HTTP/1.1") {
+            return Err(ConnectFailure::proxy(
+                "proxy returned a malformed CONNECT status",
+            ));
+        }
+        let status_raw = parts.next().unwrap_or("");
+        if status_raw.len() != 3 || !status_raw.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(ConnectFailure::proxy(
+                "proxy returned a malformed CONNECT status",
+            ));
+        }
+        let status: u16 = status_raw
+            .parse()
+            .map_err(|_| ConnectFailure::proxy("proxy returned a malformed CONNECT status"))?;
         match status {
             200..=299 => Ok(()),
             407 => Err(ConnectFailure::proxy_auth(
@@ -406,7 +449,9 @@ async fn socks4_connect<S: AsyncRead + AsyncWrite + Unpin>(
                 ));
             }
             if host.len() > 255 {
-                return Err(ConnectFailure::proxy("SOCKS4 destination host name is too long"));
+                return Err(ConnectFailure::proxy(
+                    "SOCKS4 destination host name is too long",
+                ));
             }
             // SOCKS4a: 0.0.0.1 signals that the host name follows.
             packet.extend_from_slice(&[0, 0, 0, 1]);
@@ -432,6 +477,11 @@ async fn socks4_connect<S: AsyncRead + AsyncWrite + Unpin>(
             .read_exact(&mut reply)
             .await
             .map_err(|error| ConnectFailure::proxy(format!("SOCKS4 read failed: {error}")))?;
+        if reply[0] != 0 {
+            return Err(ConnectFailure::proxy(
+                "SOCKS4 proxy returned an invalid reply version",
+            ));
+        }
         if reply[1] == 0x5a {
             return Ok(());
         }
@@ -441,7 +491,9 @@ async fn socks4_connect<S: AsyncRead + AsyncWrite + Unpin>(
             0x5d => "identd could not confirm the user id",
             _ => "proxy returned an unknown error",
         };
-        Err(ConnectFailure::proxy(format!("SOCKS4 connect failed: {reason}")))
+        Err(ConnectFailure::proxy(format!(
+            "SOCKS4 connect failed: {reason}"
+        )))
     })
     .await
     .map_err(|_| ConnectFailure {
@@ -464,26 +516,21 @@ async fn socks5_connect<S: AsyncRead + AsyncWrite + Unpin>(
         return Err(ConnectFailure::proxy("SOCKS5 credentials are too long"));
     }
     tokio::time::timeout(timeout, async {
-        let greeting: &[u8] = if has_auth {
-            &[5, 2, 0, 2]
-        } else {
-            &[5, 1, 0]
-        };
-        stream
-            .write_all(greeting)
-            .await
-            .map_err(|error| ConnectFailure::proxy(format!("SOCKS5 greeting write failed: {error}")))?;
-        stream
-            .flush()
-            .await
-            .map_err(|error| ConnectFailure::proxy(format!("SOCKS5 greeting flush failed: {error}")))?;
+        let greeting: &[u8] = if has_auth { &[5, 2, 0, 2] } else { &[5, 1, 0] };
+        stream.write_all(greeting).await.map_err(|error| {
+            ConnectFailure::proxy(format!("SOCKS5 greeting write failed: {error}"))
+        })?;
+        stream.flush().await.map_err(|error| {
+            ConnectFailure::proxy(format!("SOCKS5 greeting flush failed: {error}"))
+        })?;
         let mut choice = [0u8; 2];
-        stream
-            .read_exact(&mut choice)
-            .await
-            .map_err(|error| ConnectFailure::proxy(format!("SOCKS5 greeting read failed: {error}")))?;
+        stream.read_exact(&mut choice).await.map_err(|error| {
+            ConnectFailure::proxy(format!("SOCKS5 greeting read failed: {error}"))
+        })?;
         if choice[0] != 5 {
-            return Err(ConnectFailure::proxy("SOCKS5 proxy returned an invalid version"));
+            return Err(ConnectFailure::proxy(
+                "SOCKS5 proxy returned an invalid version",
+            ));
         }
         match choice[1] {
             0 => {}
@@ -499,19 +546,21 @@ async fn socks5_connect<S: AsyncRead + AsyncWrite + Unpin>(
                 auth.extend_from_slice(username.as_bytes());
                 auth.push(password.len() as u8);
                 auth.extend_from_slice(password.as_bytes());
-                stream
-                    .write_all(&auth)
-                    .await
-                    .map_err(|error| ConnectFailure::proxy(format!("SOCKS5 auth write failed: {error}")))?;
-                stream
-                    .flush()
-                    .await
-                    .map_err(|error| ConnectFailure::proxy(format!("SOCKS5 auth flush failed: {error}")))?;
+                stream.write_all(&auth).await.map_err(|error| {
+                    ConnectFailure::proxy(format!("SOCKS5 auth write failed: {error}"))
+                })?;
+                stream.flush().await.map_err(|error| {
+                    ConnectFailure::proxy(format!("SOCKS5 auth flush failed: {error}"))
+                })?;
                 let mut status = [0u8; 2];
-                stream
-                    .read_exact(&mut status)
-                    .await
-                    .map_err(|error| ConnectFailure::proxy(format!("SOCKS5 auth read failed: {error}")))?;
+                stream.read_exact(&mut status).await.map_err(|error| {
+                    ConnectFailure::proxy(format!("SOCKS5 auth read failed: {error}"))
+                })?;
+                if status[0] != 1 {
+                    return Err(ConnectFailure::proxy(
+                        "SOCKS5 proxy returned an invalid authentication reply version",
+                    ));
+                }
                 if status[1] != 0 {
                     return Err(ConnectFailure::proxy_auth(
                         "SOCKS5 proxy rejected the supplied credentials",
@@ -538,28 +587,34 @@ async fn socks5_connect<S: AsyncRead + AsyncWrite + Unpin>(
             request.extend_from_slice(&address.octets());
         } else {
             if host.is_empty() || host.len() > 255 {
-                return Err(ConnectFailure::proxy("SOCKS5 destination host name is invalid"));
+                return Err(ConnectFailure::proxy(
+                    "SOCKS5 destination host name is invalid",
+                ));
             }
             request.push(3);
             request.push(host.len() as u8);
             request.extend_from_slice(host.as_bytes());
         }
         request.extend_from_slice(&port.to_be_bytes());
-        stream
-            .write_all(&request)
-            .await
-            .map_err(|error| ConnectFailure::proxy(format!("SOCKS5 connect write failed: {error}")))?;
-        stream
-            .flush()
-            .await
-            .map_err(|error| ConnectFailure::proxy(format!("SOCKS5 connect flush failed: {error}")))?;
+        stream.write_all(&request).await.map_err(|error| {
+            ConnectFailure::proxy(format!("SOCKS5 connect write failed: {error}"))
+        })?;
+        stream.flush().await.map_err(|error| {
+            ConnectFailure::proxy(format!("SOCKS5 connect flush failed: {error}"))
+        })?;
         let mut reply = [0u8; 4];
-        stream
-            .read_exact(&mut reply)
-            .await
-            .map_err(|error| ConnectFailure::proxy(format!("SOCKS5 connect read failed: {error}")))?;
+        stream.read_exact(&mut reply).await.map_err(|error| {
+            ConnectFailure::proxy(format!("SOCKS5 connect read failed: {error}"))
+        })?;
         if reply[0] != 5 {
-            return Err(ConnectFailure::proxy("SOCKS5 proxy returned an invalid reply version"));
+            return Err(ConnectFailure::proxy(
+                "SOCKS5 proxy returned an invalid reply version",
+            ));
+        }
+        if reply[2] != 0 {
+            return Err(ConnectFailure::proxy(
+                "SOCKS5 proxy returned an invalid reserved byte",
+            ));
         }
         if reply[1] != 0 {
             let reason = match reply[1] {
@@ -573,20 +628,25 @@ async fn socks5_connect<S: AsyncRead + AsyncWrite + Unpin>(
                 8 => "address type not supported",
                 _ => "unknown SOCKS5 error",
             };
-            return Err(ConnectFailure::proxy(format!("SOCKS5 connect failed: {reason}")));
+            return Err(ConnectFailure::proxy(format!(
+                "SOCKS5 connect failed: {reason}"
+            )));
         }
         let address_len = match reply[3] {
             1 => 4,
             3 => {
                 let mut len = [0u8; 1];
-                stream
-                    .read_exact(&mut len)
-                    .await
-                    .map_err(|error| ConnectFailure::proxy(format!("SOCKS5 reply read failed: {error}")))?;
+                stream.read_exact(&mut len).await.map_err(|error| {
+                    ConnectFailure::proxy(format!("SOCKS5 reply read failed: {error}"))
+                })?;
                 len[0] as usize
             }
             4 => 16,
-            _ => return Err(ConnectFailure::proxy("SOCKS5 proxy returned an unknown address type")),
+            _ => {
+                return Err(ConnectFailure::proxy(
+                    "SOCKS5 proxy returned an unknown address type",
+                ));
+            }
         };
         let mut discard = vec![0u8; address_len + 2];
         stream
@@ -602,11 +662,13 @@ async fn socks5_connect<S: AsyncRead + AsyncWrite + Unpin>(
     })?
 }
 
+// rustls 0.23 deprecates the ring provider in favor of aws-lc-rs for post-quantum support, but
+// this workspace deliberately builds with ring only (no C/CMake toolchain requirement for aws-lc).
+#[allow(deprecated)]
 fn tls_config() -> Arc<ClientConfig> {
     static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
             let provider = Arc::new(rustls::crypto::ring::default_provider());
             let config = ClientConfig::builder_with_provider(provider)
@@ -619,26 +681,75 @@ fn tls_config() -> Arc<ClientConfig> {
         .clone()
 }
 
+fn is_tls_verification_error(error: &std::io::Error) -> bool {
+    // `tokio-rustls` wraps `rustls::Error` inside `io::Error`; `io::Error::source()` skips
+    // the wrapped error itself, so start from `get_ref()`.
+    let mut current: Option<&(dyn StdError + 'static)> = error
+        .get_ref()
+        .map(|inner| inner as &(dyn StdError + 'static));
+    while let Some(source) = current {
+        if let Some(rustls_error) = source.downcast_ref::<rustls::Error>() {
+            return matches!(rustls_error, rustls::Error::InvalidCertificate(_));
+        }
+        current = source.source();
+    }
+    false
+}
+
 async fn tls_connect_to_proxy(
     stream: TcpStream,
     host: &str,
+    timeout: Duration,
 ) -> Result<tokio_rustls::client::TlsStream<TcpStream>, ConnectFailure> {
-    let server_name = ServerName::try_from(host.to_string()).map_err(|_| ConnectFailure {
+    // Proxy hosts may be configured as bracketed IPv6 literals such as `[::1]`.
+    let bare_host = host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host);
+    let server_name = ServerName::try_from(bare_host.to_string()).map_err(|_| ConnectFailure {
         code: NetworkErrorCode::ProxyRouteFailed.as_str(),
         detail: format!("proxy host name {host} is not valid for TLS"),
     })?;
     let connector = TlsConnector::from(tls_config());
-    connector
-        .connect(server_name, stream)
+    let handshake = tokio::time::timeout(timeout, connector.connect(server_name, stream))
         .await
-        .map_err(|error| ConnectFailure::proxy(format!("TLS handshake with HTTPS proxy failed: {error}")))
+        .map_err(|_| ConnectFailure {
+            code: NetworkErrorCode::ConnectTimeout.as_str(),
+            detail: "TLS handshake with HTTPS proxy timed out".into(),
+        })?;
+    handshake.map_err(|error| {
+        let detail = format!("TLS handshake with HTTPS proxy failed: {error}");
+        if is_tls_verification_error(&error) {
+            ConnectFailure {
+                code: "ERR_TLS_VERIFICATION",
+                detail,
+            }
+        } else {
+            ConnectFailure::proxy(detail)
+        }
+    })
 }
 
 pub type BoundHttpsConnector = HttpsConnector<BoundConnector>;
+type IdlePool = Arc<Mutex<HashMap<String, Vec<SendRequest<Full<Bytes>>>>>>;
 
+fn pool_key(uri: &Uri) -> String {
+    format!(
+        "{}://{}",
+        uri.scheme_str().unwrap_or("http"),
+        uri.authority().map(|value| value.as_str()).unwrap_or("")
+    )
+}
+
+/// Per-network HTTP/1.1 client with its own keep-alive pool. Connections are only checked out
+/// for one request at a time and returned once the response body has been read to the end, so a
+/// fixed number of streams opens at most that many connections to a server. (hyper-util's legacy
+/// client races an idle checkout against a new connect, which can leave an abandoned dial parked
+/// in its pool as an extra socket under load.)
 #[derive(Clone)]
 pub struct HttpClient {
-    client: Client<BoundHttpsConnector, Full<Bytes>>,
+    connector: BoundHttpsConnector,
+    pool: IdlePool,
     pub network: NetworkConfig,
     pub dns_pinned: bool,
 }
@@ -656,19 +767,74 @@ impl HttpClient {
             .https_or_http()
             .enable_http1()
             .wrap_connector(connector);
-        let client = Client::builder(TokioExecutor::new())
-            .pool_idle_timeout(Duration::from_secs(15))
-            .build(https);
         let dns_pinned = !(network.interface.is_some()
             && sample_host.is_some_and(|host| {
                 let bare = host.trim_start_matches('[').trim_end_matches(']');
                 bare.parse::<std::net::IpAddr>().is_err() && !bare.eq_ignore_ascii_case("localhost")
             }));
         Ok(Self {
-            client,
+            connector: https,
+            pool: Arc::new(Mutex::new(HashMap::new())),
             network,
             dns_pinned,
         })
+    }
+
+    async fn dial(&self, uri: &Uri) -> Result<SendRequest<Full<Bytes>>, HttpError> {
+        let mut connector = self.connector.clone();
+        let io = connector
+            .call(uri.clone())
+            .await
+            .map_err(|error| map_hyper_source(error.as_ref()))?;
+        let (sender, connection) = http1::handshake(io).await.map_err(map_hyper_error)?;
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        Ok(sender)
+    }
+
+    /// Returns an idle connection for this authority when one is available and still usable, or
+    /// dials a new one. The bool says whether the connection came from the pool. Dialing and
+    /// waiting for a pooled connection to become ready are bounded by the request stall timeout
+    /// so a half-open or hung peer cannot wedge a worker.
+    async fn checkout(
+        &self,
+        uri: &Uri,
+        stall_timeout: Duration,
+    ) -> Result<(SendRequest<Full<Bytes>>, bool), HttpError> {
+        let key = pool_key(uri);
+        loop {
+            let candidate = self
+                .pool
+                .lock()
+                .ok()
+                .and_then(|mut pools| pools.get_mut(&key).and_then(Vec::pop));
+            let Some(mut sender) = candidate else {
+                let dialed = tokio::time::timeout(stall_timeout, self.dial(uri))
+                    .await
+                    .map_err(|_| {
+                        HttpError::new("ERR_TIMEOUT", "connecting to the server timed out")
+                    })??;
+                return Ok((dialed, false));
+            };
+            if matches!(
+                tokio::time::timeout(stall_timeout, sender.ready()).await,
+                Ok(Ok(()))
+            ) {
+                return Ok((sender, true));
+            }
+            // Closed or wedged idle connection: discard it and try the next one or dial afresh.
+        }
+    }
+
+    async fn dial_with_timeout(
+        &self,
+        uri: &Uri,
+        stall_timeout: Duration,
+    ) -> Result<SendRequest<Full<Bytes>>, HttpError> {
+        tokio::time::timeout(stall_timeout, self.dial(uri))
+            .await
+            .map_err(|_| HttpError::new("ERR_TIMEOUT", "connecting to the server timed out"))?
     }
 
     pub async fn send(
@@ -720,63 +886,110 @@ impl HttpClient {
                 browser,
                 custom_headers,
             )?;
-            let mut builder = Request::builder()
-                .method(Method::GET)
-                .version(http::Version::HTTP_11)
-                .uri(uri);
-            {
-                let map = builder.headers_mut().ok_or_else(|| {
-                    HttpError::invalid_request("could not construct request headers")
-                })?;
-                *map = headers;
-            }
-            let request = builder
-                .body(Full::new(Bytes::new()))
-                .map_err(|error| HttpError::invalid_request(error.to_string()))?;
-            let response = tokio::time::timeout(stall_timeout, self.client.request(request))
-                .await
-                .map_err(|_| {
-                    HttpError::new(
-                        "ERR_TIMEOUT",
-                        format!("request to {} timed out", redact_url(&current)),
-                    )
-                })?
-                .map_err(map_hyper_error)?;
-            let status = response.status();
-            if matches!(
-                status.as_u16(),
-                301 | 302 | 303 | 307 | 308
-            ) {
-                if let Some(location) = header_value(response.headers(), "location") {
-                    let next = current.join(location.trim()).map_err(|error| {
-                        HttpError::new(
-                            "ERR_INVALID_REDIRECT",
-                            format!("server returned an invalid redirect location: {error}"),
-                        )
+            // The connection is always to the origin (direct or through a CONNECT/SOCKS tunnel),
+            // so the request-target on the wire is origin-form; the absolute URI is only used to
+            // dial and key the pool.
+            let origin_uri = {
+                let mut parts = http::uri::Parts::default();
+                parts.path_and_query = uri.path_and_query().cloned();
+                Uri::from_parts(parts).unwrap_or_else(|_| Uri::from_static("/"))
+            };
+            let make_request = || -> Result<Request<Full<Bytes>>, HttpError> {
+                let mut builder = Request::builder()
+                    .method(Method::GET)
+                    .version(http::Version::HTTP_11)
+                    .uri(origin_uri.clone());
+                {
+                    let map = builder.headers_mut().ok_or_else(|| {
+                        HttpError::invalid_request("could not construct request headers")
                     })?;
-                    let next = validate_url(next.as_str())?;
-                    if current.scheme() == "https" && next.scheme() == "http" {
-                        return Err(HttpError::new(
-                            "ERR_INSECURE_REDIRECT",
-                            "refusing to follow an HTTPS to HTTP redirect",
-                        ));
+                    *map = headers.clone();
+                    if !map.contains_key(http::header::HOST)
+                        && let Some(authority) = uri.authority()
+                    {
+                        map.insert(
+                            http::header::HOST,
+                            HeaderValue::from_str(authority.as_str()).map_err(|_| {
+                                HttpError::invalid_request("invalid request authority")
+                            })?,
+                        );
                     }
-                    redirects += 1;
-                    if redirects > max_redirects {
-                        return Err(HttpError::new(
-                            "ERR_TOO_MANY_REDIRECTS",
-                            format!("more than {max_redirects} redirects were followed"),
-                        ));
-                    }
-                    drop(response);
-                    current = next;
-                    continue;
                 }
+                builder
+                    .body(Full::new(Bytes::new()))
+                    .map_err(|error| HttpError::invalid_request(error.to_string()))
+            };
+            let (mut sender, reused) = self.checkout(&uri, stall_timeout).await?;
+            let mut retried_stale = false;
+            let response = loop {
+                let request = make_request()?;
+                match tokio::time::timeout(stall_timeout, sender.send_request(request)).await {
+                    Err(_) if reused && !retried_stale => {
+                        // A half-open kept-alive connection can hang instead of failing; retry
+                        // once on a fresh connection just like a closed pooled socket.
+                        retried_stale = true;
+                        drop(sender);
+                        sender = self.dial_with_timeout(&uri, stall_timeout).await?;
+                        continue;
+                    }
+                    Err(_) => {
+                        return Err(HttpError::new(
+                            "ERR_TIMEOUT",
+                            format!("request to {} timed out", redact_url(&current)),
+                        ));
+                    }
+                    Ok(Ok(response)) => break response,
+                    Ok(Err(error)) => {
+                        // A kept-alive connection the server closed while idle fails the send;
+                        // like every HTTP client, retry that request once on a fresh connection.
+                        if reused && !retried_stale {
+                            retried_stale = true;
+                            drop(sender);
+                            sender = self.dial_with_timeout(&uri, stall_timeout).await?;
+                            continue;
+                        }
+                        return Err(map_hyper_error(error));
+                    }
+                }
+            };
+            let status = response.status();
+            if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
+                && let Some(location) = header_value(response.headers(), "location")
+            {
+                let next = current.join(location.trim()).map_err(|error| {
+                    HttpError::new(
+                        "ERR_INVALID_REDIRECT",
+                        format!("server returned an invalid redirect location: {error}"),
+                    )
+                })?;
+                let next = validate_url(next.as_str())?;
+                if current.scheme() == "https" && next.scheme() == "http" {
+                    return Err(HttpError::new(
+                        "ERR_INSECURE_REDIRECT",
+                        "refusing to follow an HTTPS to HTTP redirect",
+                    ));
+                }
+                redirects += 1;
+                if redirects > max_redirects {
+                    return Err(HttpError::new(
+                        "ERR_TOO_MANY_REDIRECTS",
+                        format!("more than {max_redirects} redirects were followed"),
+                    ));
+                }
+                // The redirect body was not consumed, so this connection cannot be reused.
+                drop(response);
+                drop(sender);
+                current = next;
+                continue;
             }
+            let key = pool_key(&uri);
             return Ok(ResponseStream {
                 response,
                 final_url: current,
                 redirects,
+                sender: Some(sender),
+                pool: self.pool.clone(),
+                pool_key: key,
             });
         }
     }
@@ -786,6 +999,9 @@ pub struct ResponseStream {
     pub response: Response<Incoming>,
     pub final_url: Url,
     pub redirects: usize,
+    sender: Option<SendRequest<Full<Bytes>>>,
+    pool: IdlePool,
+    pool_key: String,
 }
 
 impl ResponseStream {
@@ -793,17 +1009,20 @@ impl ResponseStream {
         is_html_content_type(header_value(self.response.headers(), "content-type"))
     }
 
-    pub async fn next_chunk(&mut self, stall_timeout: Duration) -> Result<Option<Bytes>, HttpError> {
+    pub async fn next_chunk(
+        &mut self,
+        stall_timeout: Duration,
+    ) -> Result<Option<Bytes>, HttpError> {
         loop {
             let frame = tokio::time::timeout(stall_timeout, self.response.body_mut().frame())
                 .await
                 .map_err(|_| HttpError::new("ERR_STALL_TIMEOUT", "server stopped sending data"))?;
             match frame {
                 Some(Ok(frame)) => {
-                    if let Ok(data) = frame.into_data() {
-                        if !data.is_empty() {
-                            return Ok(Some(data));
-                        }
+                    if let Ok(data) = frame.into_data()
+                        && !data.is_empty()
+                    {
+                        return Ok(Some(data));
                     }
                 }
                 Some(Err(error)) => {
@@ -812,19 +1031,46 @@ impl ResponseStream {
                         format!("connection failed while reading the response body: {error}"),
                     ));
                 }
-                None => return Ok(None),
+                None => {
+                    // Body reached its clean end: hand the keep-alive connection back to this
+                    // network's pool for the next block request unless the server said it will
+                    // close it (HTTP/1.0 or `Connection: close`).
+                    let keep_alive = self.response.version() == http::Version::HTTP_11
+                        && !self
+                            .response
+                            .headers()
+                            .get(http::header::CONNECTION)
+                            .and_then(|value| value.to_str().ok())
+                            .is_some_and(|value| {
+                                value
+                                    .split(',')
+                                    .any(|token| token.trim().eq_ignore_ascii_case("close"))
+                            });
+                    if let Some(sender) = self.sender.take()
+                        && keep_alive
+                        && let Ok(mut pools) = self.pool.lock()
+                    {
+                        pools.entry(self.pool_key.clone()).or_default().push(sender);
+                    }
+                    return Ok(None);
+                }
             }
         }
     }
 }
 
-fn request_uri(url: &Url) -> Result<Uri, HttpError> {
-    let mut cleaned = url.clone();
-    cleaned.set_fragment(None);
-    if !cleaned.username().is_empty() || cleaned.password().is_some() {
-        let _ = cleaned.set_username("");
-        let _ = cleaned.set_password(None);
+fn without_credentials(url: &Url) -> Url {
+    let mut copy = url.clone();
+    if !copy.username().is_empty() || copy.password().is_some() {
+        let _ = copy.set_username("");
+        let _ = copy.set_password(None);
     }
+    copy
+}
+
+fn request_uri(url: &Url) -> Result<Uri, HttpError> {
+    let mut cleaned = without_credentials(url);
+    cleaned.set_fragment(None);
     Uri::try_from(cleaned.as_str())
         .map_err(|error| HttpError::invalid_url(format!("could not build request URI: {error}")))
 }
@@ -859,24 +1105,20 @@ fn build_headers(
         );
     }
     let same_origin = &origin_of(current) == original_origin;
-    if same_origin {
-        if let Some(auth) = original_auth {
-            headers.insert(
-                http::header::AUTHORIZATION,
-                HeaderValue::from_str(auth)
-                    .map_err(|_| HttpError::invalid_request("invalid Authorization header"))?,
-            );
-        }
+    if same_origin && let Some(auth) = original_auth {
+        headers.insert(
+            http::header::AUTHORIZATION,
+            HeaderValue::from_str(auth)
+                .map_err(|_| HttpError::invalid_request("invalid Authorization header"))?,
+        );
     }
     if let Some(context) = browser {
-        if same_origin {
-            if let Some(referer) = context.referer.as_deref() {
-                headers.insert(
-                    http::header::REFERER,
-                    HeaderValue::from_str(referer)
-                        .map_err(|_| HttpError::invalid_request("invalid Referer header"))?,
-                );
-            }
+        if same_origin && let Some(referer) = context.referer.as_deref() {
+            headers.insert(
+                http::header::REFERER,
+                HeaderValue::from_str(referer)
+                    .map_err(|_| HttpError::invalid_request("invalid Referer header"))?,
+            );
         }
         if let Some(cookie) = cookie_header(current, &context.cookies) {
             headers.insert(
@@ -896,17 +1138,23 @@ fn build_headers(
         {
             continue;
         }
-        let name = HeaderName::from_bytes(header.name.trim().as_bytes())
-            .map_err(|_| HttpError::invalid_request(format!("invalid header name {}", header.name)))?;
-        let value = HeaderValue::from_str(&header.value)
-            .map_err(|_| HttpError::invalid_request(format!("invalid value for header {}", header.name)))?;
+        let name = HeaderName::from_bytes(header.name.trim().as_bytes()).map_err(|_| {
+            HttpError::invalid_request(format!("invalid header name {}", header.name))
+        })?;
+        let value = HeaderValue::from_str(&header.value).map_err(|_| {
+            HttpError::invalid_request(format!("invalid value for header {}", header.name))
+        })?;
         headers.insert(name, value);
     }
     Ok(headers)
 }
 
 pub fn map_hyper_error(error: impl StdError + 'static) -> HttpError {
-    let mut current: Option<&(dyn StdError + 'static)> = Some(&error);
+    map_hyper_source(&error)
+}
+
+fn map_hyper_source(error: &(dyn StdError + 'static)) -> HttpError {
+    let mut current: Option<&(dyn StdError + 'static)> = Some(error);
     let mut tls = false;
     let mut chain = String::new();
     while let Some(source) = current {
@@ -920,7 +1168,11 @@ pub fn map_hyper_error(error: impl StdError + 'static) -> HttpError {
             chain.push_str(": ");
         }
         chain.push_str(&source.to_string());
-        if source.to_string().to_ascii_lowercase().contains("certificate") {
+        if source
+            .to_string()
+            .to_ascii_lowercase()
+            .contains("certificate")
+        {
             tls = true;
         }
         current = source.source();
@@ -951,10 +1203,153 @@ pub fn is_network_fatal_code(code: &str) -> bool {
 }
 
 pub fn redact_url(url: &Url) -> String {
-    let mut copy = url.clone();
-    if !copy.username().is_empty() || copy.password().is_some() {
-        let _ = copy.set_username("");
-        let _ = copy.set_password(None);
+    without_credentials(url).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    fn mock_proxy(kind: ProxyKind, username: Option<&str>, password: Option<&str>) -> ProxyConfig {
+        ProxyConfig {
+            kind,
+            host: "127.0.0.1".into(),
+            port: 1080,
+            username: username.map(str::to_string),
+            password: password.map(str::to_string),
+        }
     }
-    copy.to_string()
+
+    #[tokio::test]
+    async fn http_connect_leaves_bytes_after_headers_in_the_stream() {
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let server_task = tokio::spawn(async move {
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 256];
+            loop {
+                let read = server.read(&mut buffer).await.unwrap();
+                assert!(read > 0);
+                request.extend_from_slice(&buffer[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&request);
+            assert!(
+                text.starts_with("CONNECT example.test:443 HTTP/1.1\r\n"),
+                "{text}"
+            );
+            assert!(
+                text.contains("Proxy-Authorization: Basic dXNlcjpwYXNz\r\n"),
+                "{text}"
+            );
+            server
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\nleftover-bytes")
+                .await
+                .unwrap();
+            server.flush().await.unwrap();
+        });
+        let proxy = mock_proxy(ProxyKind::Http, Some("user"), Some("pass"));
+        http_connect(
+            &mut client,
+            "example.test",
+            443,
+            &proxy,
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        let mut leftover = [0u8; 64];
+        let read = client.read(&mut leftover).await.unwrap();
+        assert_eq!(&leftover[..read], b"leftover-bytes");
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn socks4_leaves_bytes_after_reply_in_the_stream() {
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let server_task = tokio::spawn(async move {
+            let mut head = [0u8; 8];
+            server.read_exact(&mut head).await.unwrap();
+            assert_eq!(head, [4, 1, 0x1f, 0x90, 127, 0, 0, 1]);
+            let mut userid = Vec::new();
+            loop {
+                let mut byte = [0u8; 1];
+                server.read_exact(&mut byte).await.unwrap();
+                if byte[0] == 0 {
+                    break;
+                }
+                userid.push(byte[0]);
+            }
+            assert_eq!(userid, b"alice");
+            server
+                .write_all(&[0, 0x5a, 0, 0, 0, 0, 0, 0])
+                .await
+                .unwrap();
+            server.write_all(b"leftover-bytes").await.unwrap();
+            server.flush().await.unwrap();
+        });
+        let proxy = mock_proxy(ProxyKind::Socks4, Some("alice"), None);
+        socks4_connect(
+            &mut client,
+            "127.0.0.1",
+            8080,
+            &proxy,
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        let mut leftover = [0u8; 64];
+        let read = client.read(&mut leftover).await.unwrap();
+        assert_eq!(&leftover[..read], b"leftover-bytes");
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn socks5_leaves_bytes_after_reply_in_the_stream() {
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let server_task = tokio::spawn(async move {
+            let mut greeting = [0u8; 4];
+            server.read_exact(&mut greeting).await.unwrap();
+            assert_eq!(greeting, [5, 2, 0, 2]);
+            server.write_all(&[5, 2]).await.unwrap();
+            let mut auth_head = [0u8; 2];
+            server.read_exact(&mut auth_head).await.unwrap();
+            assert_eq!(auth_head, [1, 4]);
+            let mut username = [0u8; 4];
+            server.read_exact(&mut username).await.unwrap();
+            assert_eq!(&username, b"user");
+            let mut password_len = [0u8; 1];
+            server.read_exact(&mut password_len).await.unwrap();
+            assert_eq!(password_len[0], 4);
+            let mut password = [0u8; 4];
+            server.read_exact(&mut password).await.unwrap();
+            assert_eq!(&password, b"pass");
+            server.write_all(&[1, 0]).await.unwrap();
+            let mut request = [0u8; 10];
+            server.read_exact(&mut request).await.unwrap();
+            assert_eq!(request, [5, 1, 0, 1, 127, 0, 0, 1, 0x1f, 0x90]);
+            server
+                .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+                .await
+                .unwrap();
+            server.write_all(b"leftover-bytes").await.unwrap();
+            server.flush().await.unwrap();
+        });
+        let proxy = mock_proxy(ProxyKind::Socks5, Some("user"), Some("pass"));
+        socks5_connect(
+            &mut client,
+            "127.0.0.1",
+            8080,
+            &proxy,
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        let mut leftover = [0u8; 64];
+        let read = client.read(&mut leftover).await.unwrap();
+        assert_eq!(&leftover[..read], b"leftover-bytes");
+        server_task.await.unwrap();
+    }
 }

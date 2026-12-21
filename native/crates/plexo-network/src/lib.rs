@@ -184,16 +184,19 @@ pub async fn connect_bound(
         if IpFamily::of(&local) != IpFamily::of(&remote.ip()) {
             return Err(NetworkError::new(
                 NetworkErrorCode::NoCompatibleRoute,
-                format!("source {local} and destination {} use different address families", remote.ip()),
+                format!(
+                    "source {local} and destination {} use different address families",
+                    remote.ip()
+                ),
             ));
         }
-        if let Some(family) = options.family {
-            if family != IpFamily::of(&local) {
-                return Err(NetworkError::new(
-                    NetworkErrorCode::NoCompatibleRoute,
-                    "source address does not match the selected family",
-                ));
-            }
+        if let Some(family) = options.family
+            && family != IpFamily::of(&local)
+        {
+            return Err(NetworkError::new(
+                NetworkErrorCode::NoCompatibleRoute,
+                "source address does not match the selected family",
+            ));
         }
     }
     let domain = if remote.is_ipv4() {
@@ -216,10 +219,14 @@ pub async fn connect_bound(
     })?;
 
     let loopback = remote.ip().is_loopback();
-    if let Some(device) = options.interface.as_deref() {
-        if !loopback {
-            bind_socket_to_device(&socket, device, options.family.unwrap_or(IpFamily::of(&remote.ip())))?;
-        }
+    if let Some(device) = options.interface.as_deref()
+        && !loopback
+    {
+        bind_socket_to_device(
+            &socket,
+            device,
+            options.family.unwrap_or(IpFamily::of(&remote.ip())),
+        )?;
     }
     if let Some(local) = options.local_address {
         let bind_addr = SockAddr::from(SocketAddr::new(local, 0));
@@ -287,7 +294,10 @@ fn is_in_progress(error: &io::Error) -> bool {
     if error.kind() == io::ErrorKind::WouldBlock {
         return true;
     }
-    matches!(error.raw_os_error(), Some(115) | Some(10035) | Some(10036) | Some(36))
+    matches!(
+        error.raw_os_error(),
+        Some(115) | Some(10035) | Some(10036) | Some(36)
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -296,16 +306,21 @@ fn bind_socket_to_device(
     device: &str,
     _family: IpFamily,
 ) -> Result<(), NetworkError> {
-    socket.bind_device(Some(device.as_bytes())).map_err(|error| {
-        let code = match error.raw_os_error() {
-            Some(libc::ENODEV) | Some(libc::ENXIO) => NetworkErrorCode::InterfaceGone,
-            Some(libc::EPERM) | Some(libc::EACCES) | Some(libc::EINVAL) => {
-                NetworkErrorCode::BindingUnavailable
-            }
-            _ => NetworkErrorCode::BindingUnavailable,
-        };
-        NetworkError::new(code, format!("could not bind socket to adapter {device}: {error}"))
-    })
+    socket
+        .bind_device(Some(device.as_bytes()))
+        .map_err(|error| {
+            let code = match error.raw_os_error() {
+                Some(libc::ENODEV) | Some(libc::ENXIO) => NetworkErrorCode::InterfaceGone,
+                Some(libc::EPERM) | Some(libc::EACCES) | Some(libc::EINVAL) => {
+                    NetworkErrorCode::BindingUnavailable
+                }
+                _ => NetworkErrorCode::BindingUnavailable,
+            };
+            NetworkError::new(
+                code,
+                format!("could not bind socket to adapter {device}: {error}"),
+            )
+        })
 }
 
 #[cfg(windows)]
@@ -412,18 +427,28 @@ mod tests {
             detail: "test adapter".into(),
         };
         assert_eq!(error.code.as_str(), "ERR_INTERFACE_BINDING_UNAVAILABLE");
-        assert!(error.to_string().starts_with("ERR_INTERFACE_BINDING_UNAVAILABLE:"));
+        assert!(
+            error
+                .to_string()
+                .starts_with("ERR_INTERFACE_BINDING_UNAVAILABLE:")
+        );
     }
 
     #[test]
     fn invalid_adapter_names_fail_closed() {
         assert!(matches!(
             validate_interface_name(""),
-            Err(NetworkError { code: NetworkErrorCode::InvalidInterface, .. })
+            Err(NetworkError {
+                code: NetworkErrorCode::InvalidInterface,
+                ..
+            })
         ));
         assert!(matches!(
             validate_interface_name("bad\0name"),
-            Err(NetworkError { code: NetworkErrorCode::InvalidInterface, .. })
+            Err(NetworkError {
+                code: NetworkErrorCode::InvalidInterface,
+                ..
+            })
         ));
         assert!(validate_interface_name("Ethernet").is_ok());
     }
@@ -433,15 +458,24 @@ mod tests {
         let v4 = resolve_host("127.0.0.1", 80, Some(IpFamily::V4), Duration::from_secs(1))
             .await
             .unwrap();
-        assert_eq!(v4, vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 80)]);
+        assert_eq!(
+            v4,
+            vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 80)]
+        );
         assert!(matches!(
             resolve_host("127.0.0.1", 80, Some(IpFamily::V6), Duration::from_secs(1)).await,
-            Err(NetworkError { code: NetworkErrorCode::NoCompatibleRoute, .. })
+            Err(NetworkError {
+                code: NetworkErrorCode::NoCompatibleRoute,
+                ..
+            })
         ));
         let v6 = resolve_host("[::1]", 81, Some(IpFamily::V6), Duration::from_secs(1))
             .await
             .unwrap();
-        assert_eq!(v6, vec![SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 81)]);
+        assert_eq!(
+            v6,
+            vec![SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 81)]
+        );
     }
 
     #[tokio::test]
@@ -459,7 +493,10 @@ mod tests {
         drop(stream);
         assert!(matches!(
             connect_bound("192.0.2.1:80".parse().unwrap(), &options).await,
-            Err(NetworkError { code: NetworkErrorCode::InvalidInterface, .. })
+            Err(NetworkError {
+                code: NetworkErrorCode::InvalidInterface,
+                ..
+            })
         ));
     }
 }

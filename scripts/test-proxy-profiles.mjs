@@ -43,10 +43,16 @@ try {
   }
   api.setProxyProfileStorageForTests(adapter)
   const base = { type: 'http', host: 'proxy.example', port: 3128, enabled: true }
-  await test('validation rejects malformed endpoints and accepts HTTP/SOCKS5', async () => {
-    assert.deepEqual(api.validateProxyProfileInput(base), { valid: true })
+  await test('validation accepts all proxy protocols and rejects malformed endpoints', async () => {
+    for (const type of ['http', 'https', 'socks4', 'socks5']) {
+      assert.deepEqual(api.validateProxyProfileInput({ ...base, type }), { valid: true })
+    }
     assert.deepEqual(
       api.validateProxyProfileInput({ ...base, type: 'socks5', host: '2001:db8::1', port: 1080 }),
+      { valid: true }
+    )
+    assert.deepEqual(
+      api.validateProxyProfileInput({ ...base, type: 'socks5', host: '[2001:db8::1]', port: 1080 }),
       { valid: true }
     )
     for (const patch of [
@@ -55,9 +61,20 @@ try {
       { port: 0 },
       { port: 65536 },
       { port: 1.5 },
-      { host: '-bad.example' }
+      { host: '-bad.example' },
+      { type: 'ftp' }
     ])
       assert.throws(() => api.validateProxyProfileInput({ ...base, ...patch }))
+  })
+  await test('bracketed IPv6 proxy hosts are stored without brackets', async () => {
+    const saved = await api.saveProxyProfile({
+      ...base,
+      type: 'socks5',
+      host: '[2001:db8::1]',
+      port: 1080
+    })
+    assert.equal(saved.host, '2001:db8::1')
+    await api.deleteProxyProfile(saved.id)
   })
   let first
   await test('CRUD, multiple profiles, redaction, credential retention/replacement and deletion', async () => {
@@ -132,6 +149,35 @@ try {
     await writeFile(file, '{truncated')
     await assert.rejects(api.listProxyProfiles(), /corrupt/)
     assert.equal(await readFile(file, 'utf8'), '{truncated')
+  })
+  await test('legacy plaintext credentials are rejected and never written to the new database', async () => {
+    const legacyPlain = join(temp, 'legacy-plaintext')
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(legacyPlain, { recursive: true })
+    globalThis.__proxyTestPath = legacyPlain
+    api.setProxyProfileStorageForTests({ ...adapter, userDataPath: () => legacyPlain })
+    const id = 'b1f2f25c-6907-4bdb-98c4-a6c93b0a3242'
+    const original = JSON.stringify([
+      {
+        id,
+        name: 'Clear',
+        type: 'http',
+        host: 'proxy.example',
+        port: 8080,
+        username: 'alice',
+        password: 'plaintext-secret-value',
+        hasPassword: false,
+        enabled: true,
+        createdAt: 1,
+        updatedAt: 1
+      }
+    ])
+    await writeFile(join(legacyPlain, 'proxy-profiles.json'), original)
+    await assert.rejects(api.listProxyProfiles(), /plaintext/i)
+    // The legacy file is preserved untouched, and no migrated versioned database was written.
+    const after = await readFile(join(legacyPlain, 'proxy-profiles.json'), 'utf8')
+    assert.equal(after, original)
+    assert.equal(Array.isArray(JSON.parse(after)), true)
   })
   await test('legacy encrypted two-file data migrates; orphan secret records are discarded', async () => {
     const legacy = join(temp, 'legacy')

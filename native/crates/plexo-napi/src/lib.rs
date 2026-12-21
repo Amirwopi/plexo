@@ -1,14 +1,11 @@
-use std::{
-    path::PathBuf,
-    sync::OnceLock,
-};
+use std::{path::PathBuf, sync::OnceLock};
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use plexo_core::{CoreError, EngineInfo, OperationState, PlexoEngine};
 use plexo_http::{
     BrowserContext, BrowserCookie, ConnectionSnapshot, DownloadRequest, DownloadSnapshot, IpFamily,
-    NetworkConfig, NetworkSnapshot, ProxyConfig, ProxyKind, SegmentSnapshot,
+    NetworkConfig, NetworkSnapshot, ProbeResult, ProxyConfig, ProxyKind, SegmentSnapshot,
 };
 
 static ENGINE: OnceLock<PlexoEngine> = OnceLock::new();
@@ -107,6 +104,20 @@ pub struct NativeNetworkConfig {
     pub proxy: Option<NativeProxyConfig>,
 }
 
+/// Manager-verified probe result. Supplying it lets the native engine start without a second
+/// network probe (important for single-use/presigned links and consistent validators/totals).
+#[napi(object)]
+pub struct NativeProbeResult {
+    pub final_url: String,
+    pub supports_ranges: bool,
+    pub total_bytes: Option<f64>,
+    pub suggested_file_name: Option<String>,
+    pub content_type: Option<String>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub status: Option<u32>,
+}
+
 #[napi(object)]
 pub struct NativeDownloadRequest {
     pub url: String,
@@ -117,6 +128,10 @@ pub struct NativeDownloadRequest {
     pub max_connections: Option<u32>,
     pub networks: Option<Vec<NativeNetworkConfig>>,
     pub streams_per_network: Option<u32>,
+    pub block_size_bytes: Option<f64>,
+    pub slow_warmup_ms: Option<u32>,
+    pub slow_for_ms: Option<u32>,
+    pub server_busy_for_ms: Option<u32>,
     pub speed_limit_bytes_per_sec: Option<f64>,
     pub browser: Option<NativeBrowserContext>,
     pub headers: Option<Vec<NativeHeaderPair>>,
@@ -126,10 +141,12 @@ pub struct NativeDownloadRequest {
     pub retry_base_ms: Option<u32>,
     pub max_redirects: Option<u32>,
     pub resume: Option<bool>,
+    pub verified_relink: Option<bool>,
     pub expected_sha256: Option<String>,
     pub finalize: Option<bool>,
     pub metadata_path: Option<String>,
     pub checkpoint_interval_ms: Option<u32>,
+    pub probe: Option<NativeProbeResult>,
 }
 
 #[napi(object)]
@@ -387,6 +404,21 @@ fn map_download_request(request: NativeDownloadRequest) -> Result<DownloadReques
             .collect::<Result<Vec<_>>>()?;
     }
     download.streams_per_network = request.streams_per_network.map(|value| value as usize);
+    if let Some(block_size) = request.block_size_bytes {
+        if !block_size.is_finite() || block_size < 1.0 || block_size > 1_073_741_824.0 {
+            return Err(invalid("block size must be between 1 byte and 1 GiB"));
+        }
+        download.block_size_bytes = Some(block_size.round() as u64);
+    }
+    if let Some(value) = request.slow_warmup_ms {
+        download.slow_warmup_ms = u64::from(value);
+    }
+    if let Some(value) = request.slow_for_ms {
+        download.slow_for_ms = u64::from(value);
+    }
+    if let Some(value) = request.server_busy_for_ms {
+        download.server_busy_for_ms = u64::from(value);
+    }
     if let Some(limit) = request.speed_limit_bytes_per_sec {
         if !limit.is_finite() || limit < 1.0 || limit > 1.0e15 {
             return Err(invalid("speed limit must be a positive finite number"));
@@ -421,6 +453,9 @@ fn map_download_request(request: NativeDownloadRequest) -> Result<DownloadReques
     if let Some(value) = request.resume {
         download.resume = value;
     }
+    if let Some(value) = request.verified_relink {
+        download.verified_relink = value;
+    }
     download.expected_sha256 = request.expected_sha256;
     if let Some(value) = request.finalize {
         download.finalize = value;
@@ -428,6 +463,45 @@ fn map_download_request(request: NativeDownloadRequest) -> Result<DownloadReques
     download.metadata_path = request.metadata_path.map(PathBuf::from);
     if let Some(value) = request.checkpoint_interval_ms {
         download.checkpoint_interval_ms = u64::from(value);
+    }
+    if let Some(probe) = request.probe {
+        if probe.final_url.is_empty() || probe.final_url.len() > 16_384 {
+            return Err(invalid("probe final URL is missing or too long"));
+        }
+        let total_bytes = match probe.total_bytes {
+            None => None,
+            Some(value) => {
+                if !value.is_finite() || value < 0.0 || value > 9_007_199_254_740_991.0 {
+                    return Err(invalid("probe total bytes must be a non-negative integer"));
+                }
+                Some(value.round() as u64)
+            }
+        };
+        let requested_url = download
+            .requested_url
+            .clone()
+            .unwrap_or_else(|| probe.final_url.clone());
+        download.probe = Some(ProbeResult {
+            requested_url,
+            final_url: probe.final_url,
+            supports_ranges: probe.supports_ranges,
+            accepts_ranges: probe.supports_ranges,
+            total_bytes,
+            suggested_file_name: probe
+                .suggested_file_name
+                .filter(|name| !name.is_empty() && name.len() <= 1024)
+                .unwrap_or_else(|| "download".into()),
+            content_type: probe.content_type,
+            etag: probe.etag,
+            last_modified: probe.last_modified,
+            status: probe
+                .status
+                .map(|status| status.min(u32::from(u16::MAX)) as u16)
+                .unwrap_or(if probe.supports_ranges { 206 } else { 200 }),
+            empty_file: total_bytes == Some(0),
+            redirects: 0,
+            dns_interface_pinned: false,
+        });
     }
     Ok(download)
 }
@@ -472,6 +546,26 @@ pub async fn resume_http_download(operation_id: String) -> Result<String> {
 #[napi]
 pub async fn cancel_http_download(operation_id: String) -> Result<()> {
     engine().cancel(&operation_id).await.map_err(napi_error)
+}
+
+#[napi]
+pub async fn update_http_download_speed_limit(
+    operation_id: String,
+    speed_limit_bytes_per_sec: Option<f64>,
+) -> Result<()> {
+    let limit = match speed_limit_bytes_per_sec {
+        None => None,
+        Some(value) => {
+            if !value.is_finite() || value < 1.0 || value > 1.0e15 {
+                return Err(invalid("speed limit must be a positive finite number"));
+            }
+            Some(value.round() as u64)
+        }
+    };
+    engine()
+        .update_http_download_speed_limit(&operation_id, limit)
+        .await
+        .map_err(napi_error)
 }
 
 #[napi]

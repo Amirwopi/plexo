@@ -1,5 +1,6 @@
 import './assets/main.css'
 
+import { installRendererDebugLogging } from './debug/rendererLogging'
 import { useAppStore } from './store/useAppStore'
 
 async function enableRendererReporting(): Promise<void> {
@@ -33,5 +34,9 @@ async function start(): Promise<void> {
 
   await import('./renderApp')
 }
+
+// Mirror renderer console output and uncaught errors into the main-process debug ring. Installed
+// before startup so early failures are captured too.
+installRendererDebugLogging()
 
 void start()

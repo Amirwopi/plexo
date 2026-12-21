@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_arguments)]
+
 use std::{
     ffi::OsString,
     fs::{File, OpenOptions, TryLockError},
@@ -196,28 +198,29 @@ impl DownloadMeta {
         if self.url.is_empty() || self.url.len() > 16_384 {
             return invalid("saved URL is missing or too long");
         }
-        if let Some(expected) = staging {
-            if Path::new(&self.staging_path) != expected {
-                return invalid("metadata belongs to a different staging file");
-            }
+        if let Some(expected) = staging
+            && Path::new(&self.staging_path) != expected
+        {
+            return invalid("metadata belongs to a different staging file");
         }
         if self.blocks.is_empty() || self.blocks.len() != self.total_blocks {
             return invalid("block table does not match total_blocks");
         }
-        if let Some(total) = self.total_bytes {
-            if total > 0 && self.block_size_bytes == 0 {
-                return invalid("block size is zero for a non-empty file");
-            }
+        if let Some(total) = self.total_bytes
+            && total > 0
+            && self.block_size_bytes == 0
+        {
+            return invalid("block size is zero for a non-empty file");
         }
         let mut next_start: Option<u64> = Some(0);
         for (position, block) in self.blocks.iter().enumerate() {
             if block.index != position {
                 return invalid("block indexes are not contiguous");
             }
-            if let Some(expected_start) = next_start {
-                if block.range_start != expected_start {
-                    return invalid("blocks are not contiguous from byte zero");
-                }
+            if let Some(expected_start) = next_start
+                && block.range_start != expected_start
+            {
+                return invalid("blocks are not contiguous from byte zero");
             }
             let Some(end) = block.range_end else {
                 // An open-ended block is the normal shape of a non-range (single request)
@@ -232,7 +235,9 @@ impl DownloadMeta {
                             return invalid("block progress exceeds the expected file size");
                         }
                         if block.is_complete() && block.bytes_downloaded != total {
-                            return invalid("completed download does not cover the expected file size");
+                            return invalid(
+                                "completed download does not cover the expected file size",
+                            );
                         }
                     } else if total == 0 {
                         if block.bytes_downloaded != 0 {
@@ -267,10 +272,10 @@ impl DownloadMeta {
             {
                 return invalid("unknown block status");
             }
-            if let Some(total) = self.total_bytes {
-                if end >= total {
-                    return invalid("block extends past the expected file size");
-                }
+            if let Some(total) = self.total_bytes
+                && end >= total
+            {
+                return invalid("block extends past the expected file size");
             }
             next_start = Some(end + 1);
         }
@@ -337,11 +342,11 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Writes metadata through a synced temporary file and an atomic rename. A crash leaves either
 /// the previous metadata or the new metadata, never a truncated document.
 pub fn save_metadata_atomic(path: &Path, meta: &DownloadMeta) -> Result<(), StorageError> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| classify_io(&error, "could not create metadata directory"))?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| classify_io(&error, "could not create metadata directory"))?;
     }
     let bytes = serde_json::to_vec_pretty(meta).map_err(|error| {
         StorageError::new(
@@ -396,11 +401,11 @@ pub struct StagingLock {
 impl StagingLock {
     pub fn acquire(metadata_path: &Path) -> Result<Self, StorageError> {
         let path = lock_path_for(metadata_path);
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|error| classify_io(&error, "could not create lock directory"))?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| classify_io(&error, "could not create lock directory"))?;
         }
         let file = OpenOptions::new()
             .read(true)
@@ -475,12 +480,12 @@ impl StagingFile {
         total_bytes: Option<u64>,
         truncate: bool,
     ) -> Result<Self, StorageError> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .map_err(|error| classify_io(&error, "could not create staging directory"))?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|error| classify_io(&error, "could not create staging directory"))?;
         }
         let file = tokio::fs::OpenOptions::new()
             .read(true)
@@ -574,8 +579,8 @@ impl StagingFile {
     pub async fn sha256(&self) -> Result<String, StorageError> {
         let path = self.path.clone();
         tokio::task::spawn_blocking(move || -> Result<String, StorageError> {
-            let mut file =
-                File::open(&path).map_err(|error| classify_io(&error, "could not open file for hashing"))?;
+            let mut file = File::open(&path)
+                .map_err(|error| classify_io(&error, "could not open file for hashing"))?;
             let mut hasher = Sha256::new();
             let mut buffer = vec![0u8; 1024 * 1024];
             loop {
@@ -613,9 +618,7 @@ pub fn unique_destination(destination: &Path) -> PathBuf {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "download".into());
     let (stem, extension) = match file_name.rsplit_once('.') {
-        Some((stem, extension)) if !stem.is_empty() => {
-            (stem.to_string(), format!(".{extension}"))
-        }
+        Some((stem, extension)) if !stem.is_empty() => (stem.to_string(), format!(".{extension}")),
         _ => (file_name, String::new()),
     };
     for suffix in 1u64.. {
@@ -633,19 +636,19 @@ pub async fn publish_unique(staging: &Path, destination: &Path) -> Result<PathBu
     let source = staging.to_path_buf();
     let destination = destination.to_path_buf();
     tokio::task::spawn_blocking(move || -> Result<PathBuf, StorageError> {
-        if let Some(parent) = destination.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|error| classify_io(&error, "could not create destination directory"))?;
-            }
+        if let Some(parent) = destination.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| classify_io(&error, "could not create destination directory"))?;
         }
         let source_file = OpenOptions::new()
             .write(true)
             .open(&source)
             .map_err(|error| classify_io(&error, "could not open staging file for finalization"))?;
-        source_file
-            .sync_all()
-            .map_err(|error| classify_io(&error, "could not sync staging file before finalization"))?;
+        source_file.sync_all().map_err(|error| {
+            classify_io(&error, "could not sync staging file before finalization")
+        })?;
         drop(source_file);
         for _ in 0..10_000 {
             let candidate = unique_destination(&destination);
@@ -655,26 +658,19 @@ pub async fn publish_unique(staging: &Path, destination: &Path) -> Result<PathBu
                     return Ok(candidate);
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => {
-                    // Filesystems without hard links (some removable media): reserve the name
-                    // exclusively and rename over the placeholder.
-                    let reservation = OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&candidate);
-                    match reservation {
-                        Ok(reserved) => {
-                            drop(reserved);
-                            if std::fs::rename(&source, &candidate).is_ok() {
-                                return Ok(candidate);
-                            }
+                Err(_) => {
+                    // Filesystems without hard links (some removable media): copy into an
+                    // exclusively created destination. Unlike rename-over-placeholder this also
+                    // works on Windows, where rename refuses to replace an existing file.
+                    match copy_to_new_destination(&source, &candidate) {
+                        Ok(()) => return Ok(candidate),
+                        Err(copy_error) if copy_error.kind() == io::ErrorKind::AlreadyExists => {
+                            continue;
                         }
-                        Err(already) if already.kind() == io::ErrorKind::AlreadyExists => continue,
-                        Err(already) => {
-                            return Err(classify_io(&already, "could not reserve destination name"));
+                        Err(copy_error) => {
+                            return Err(classify_io(&copy_error, "could not publish staging file"));
                         }
                     }
-                    return Err(classify_io(&error, "could not publish staging file"));
                 }
             }
         }
@@ -685,6 +681,27 @@ pub async fn publish_unique(staging: &Path, destination: &Path) -> Result<PathBu
     })
     .await
     .map_err(|error| StorageError::new(StorageErrorCode::Io, error.to_string()))?
+}
+
+/// Fallback for filesystems without hard links: copies into a new, exclusively reserved file,
+/// syncs it, then removes staging. A partial copy is deleted before returning the error.
+fn copy_to_new_destination(source: &Path, destination: &Path) -> io::Result<()> {
+    let mut input = File::open(source)?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
+    let copied = (|| -> io::Result<()> {
+        io::copy(&mut input, &mut output)?;
+        output.sync_all()
+    })();
+    drop(output);
+    if let Err(error) = copied {
+        let _ = std::fs::remove_file(destination);
+        return Err(error);
+    }
+    let _ = std::fs::remove_file(source);
+    Ok(())
 }
 
 /// Removes staging and metadata after a fatal change of remote content.
@@ -746,7 +763,7 @@ mod tests {
                 interface_id: None,
             },
         ];
-        let mut meta = DownloadMeta::new(
+        let meta = DownloadMeta::new(
             "7".into(),
             "https://example.test/file".into(),
             staging.clone(),
@@ -766,14 +783,20 @@ mod tests {
         tampered.blocks[1].range_end = Some(9);
         assert!(matches!(
             tampered.validate(Some(&staging)),
-            Err(StorageError { code: StorageErrorCode::InvalidMetadata, .. })
+            Err(StorageError {
+                code: StorageErrorCode::InvalidMetadata,
+                ..
+            })
         ));
 
         let garbage = directory.join("garbage.json");
         std::fs::write(&garbage, b"{not json").unwrap();
         assert!(matches!(
             load_metadata(&garbage),
-            Err(StorageError { code: StorageErrorCode::InvalidMetadata, .. })
+            Err(StorageError {
+                code: StorageErrorCode::InvalidMetadata,
+                ..
+            })
         ));
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -809,11 +832,37 @@ mod tests {
         let first = StagingLock::acquire(&metadata).unwrap();
         assert!(matches!(
             StagingLock::acquire(&metadata),
-            Err(StorageError { code: StorageErrorCode::Locked, .. })
+            Err(StorageError {
+                code: StorageErrorCode::Locked,
+                ..
+            })
         ));
         drop(first);
         let second = StagingLock::acquire(&metadata).unwrap();
         drop(second);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn copy_fallback_never_overwrites_and_removes_the_source_on_success() {
+        let directory = temp_dir("copy-publish");
+        let source = directory.join("staging.part");
+        let destination = directory.join("final.bin");
+        std::fs::write(&source, b"fresh bytes").unwrap();
+        std::fs::write(&destination, b"existing").unwrap();
+        assert_eq!(
+            copy_to_new_destination(&source, &destination)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&destination).unwrap(), b"existing");
+        assert_eq!(std::fs::read(&source).unwrap(), b"fresh bytes");
+
+        let free = directory.join("free.bin");
+        copy_to_new_destination(&source, &free).unwrap();
+        assert_eq!(std::fs::read(&free).unwrap(), b"fresh bytes");
+        assert!(!source.exists());
         std::fs::remove_dir_all(directory).unwrap();
     }
 

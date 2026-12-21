@@ -1,4 +1,4 @@
-import type { ProbeResult, UsenetServer } from '@shared/types'
+import type { ProbeResult, ProxyProfileSummary, UsenetServer } from '@shared/types'
 import { cn } from 'cn'
 import {
   AlertTriangle,
@@ -145,6 +145,10 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   const [skippedFiles, setSkippedFiles] = useState<number[]>([])
   // For this download only: the next one starts on Auto again.
   const [streamsChoice, setStreamsChoice] = useState<StreamsChoice>('auto')
+  // Proxy decision for this HTTP download: 'network' keeps each network's own proxy settings,
+  // 'direct' ignores them, or a saved profile id routes every selected network through it.
+  const [proxyChoice, setProxyChoice] = useState<string>('network')
+  const [proxyProfiles, setProxyProfiles] = useState<ProxyProfileSummary[]>([])
   // The news server, for an NZB: undefined until it has been asked for, null when there's none.
   const [server, setServer] = useState<UsenetServer | null | undefined>(undefined)
   const [serverOpen, setServerOpen] = useState(false)
@@ -217,6 +221,30 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   const ready = probe.status === 'ready' ? probe.result : null
   const torrent = ready?.kind === 'torrent' ? ready.torrent : null
   const nzb = ready?.kind === 'nzb' ? ready.nzb : null
+  const isHttpDownload = ready?.kind === 'http'
+
+  // Saved proxy profiles are listed only once an HTTP download is ready. Only enabled profiles
+  // are offered; the selection is persisted as an id, never with credentials.
+  useEffect(() => {
+    if (!isHttpDownload) return
+    let live = true
+    void window.plexo.listProxyProfiles().then(
+      (items) => {
+        if (!live) return
+        const enabled = items.filter((profile) => profile.enabled)
+        setProxyProfiles(enabled)
+        setProxyChoice((current) =>
+          current === 'network' || current === 'direct' || enabled.some((p) => p.id === current)
+            ? current
+            : 'network'
+        )
+      },
+      () => undefined
+    )
+    return () => {
+      live = false
+    }
+  }, [isHttpDownload])
 
   // Asked for once an NZB turns up: no other download needs it.
   const wantsServer = nzb !== null && server === undefined
@@ -382,7 +410,13 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
                 ...common,
                 kind: 'http',
                 requestedUrl: probe.result.requestedUrl,
-                streamsPerNetwork: streamsChoice === 'auto' ? undefined : streamsChoice
+                streamsPerNetwork: streamsChoice === 'auto' ? undefined : streamsChoice,
+                proxySelection:
+                  proxyChoice === 'network'
+                    ? undefined
+                    : proxyChoice === 'direct'
+                      ? ({ mode: 'direct' } as const)
+                      : ({ mode: 'proxy', profileId: proxyChoice } as const)
               },
         linkId
       )
@@ -794,6 +828,37 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
               ))}
             </ToggleGroup>
             <div className="font-mono text-[11px] text-muted-foreground">per network</div>
+          </div>
+        )}
+
+        {ready?.kind === 'http' && (
+          <div className="flex items-center gap-3">
+            <label className={labelClass} htmlFor="new-download-proxy">
+              Proxy
+            </label>
+            <select
+              id="new-download-proxy"
+              aria-label="Proxy for this download"
+              value={proxyChoice}
+              onChange={(event) => setProxyChoice(event.target.value)}
+              className="h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-[12px] text-foreground outline-none focus-visible:border-ring"
+            >
+              <option value="network">Per-network settings</option>
+              <option value="direct">Direct (no proxy)</option>
+              {proxyProfiles.map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {profile.name ||
+                    `${profile.type.toUpperCase()} · ${profile.host}:${profile.port}`}
+                </option>
+              ))}
+            </select>
+            <span className="w-[128px] shrink-0 font-mono text-[10.5px] text-muted-foreground">
+              {proxyChoice === 'network'
+                ? 'each network’s own proxy'
+                : proxyChoice === 'direct'
+                  ? 'ignores network proxies'
+                  : 'all selected networks'}
+            </span>
           </div>
         )}
 

@@ -20,7 +20,12 @@ pub fn parse_content_range(value: &str) -> Option<ServedRange> {
     let rest = trimmed
         .strip_prefix("bytes")
         .or_else(|| trimmed.strip_prefix("BYTES"))
-        .or_else(|| trimmed.get(..5).filter(|prefix| prefix.eq_ignore_ascii_case("bytes")).map(|_| &trimmed[5..]))?;
+        .or_else(|| {
+            trimmed
+                .get(..5)
+                .filter(|prefix| prefix.eq_ignore_ascii_case("bytes"))
+                .map(|_| &trimmed[5..])
+        })?;
     let rest = rest.trim_start();
     let (range, total) = rest.split_once('/')?;
     let (start, end) = range.split_once('-')?;
@@ -33,10 +38,10 @@ pub fn parse_content_range(value: &str) -> Option<ServedRange> {
         "*" => None,
         value => Some(parse_digits(value)?),
     };
-    if let Some(total) = total {
-        if end >= total {
-            return None;
-        }
+    if let Some(total) = total
+        && end >= total
+    {
+        return None;
     }
     Some(ServedRange { start, end, total })
 }
@@ -98,8 +103,12 @@ pub fn normalize_etag(etag: &str) -> String {
     if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
         value = &value[1..value.len() - 1];
     }
-    for suffix in ["-gzip", "-br", "-deflate", "-zstd", ";gzip", ";br", ";deflate", ";zstd"] {
-        if value.len() >= suffix.len() && value[value.len() - suffix.len()..].eq_ignore_ascii_case(suffix) {
+    for suffix in [
+        "-gzip", "-br", "-deflate", "-zstd", ";gzip", ";br", ";deflate", ";zstd",
+    ] {
+        if value.len() >= suffix.len()
+            && value[value.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        {
             value = &value[..value.len() - suffix.len()];
             break;
         }
@@ -108,10 +117,16 @@ pub fn normalize_etag(etag: &str) -> String {
 }
 
 pub fn compare_version(accepted: &[FileVersion], seen: &FileVersion) -> VersionCheck {
-    let expected_size = accepted.first().map(|version| version.total_bytes).unwrap_or(0);
+    let expected_size = accepted
+        .first()
+        .map(|version| version.total_bytes)
+        .unwrap_or(0);
     if expected_size > 0 && seen.total_bytes > 0 && seen.total_bytes != expected_size {
         return VersionCheck::Size {
-            detail: format!("it is now {} bytes instead of {expected_size}", seen.total_bytes),
+            detail: format!(
+                "it is now {} bytes instead of {expected_size}",
+                seen.total_bytes
+            ),
         };
     }
     let etags: Vec<String> = accepted
@@ -119,23 +134,25 @@ pub fn compare_version(accepted: &[FileVersion], seen: &FileVersion) -> VersionC
         .filter_map(|version| version.etag.as_deref())
         .map(normalize_etag)
         .collect();
-    if let Some(seen_etag) = seen.etag.as_deref() {
-        if !etags.is_empty() && !etags.contains(&normalize_etag(seen_etag)) {
-            return VersionCheck::Validators {
-                detail: format!("its ETag is now {seen_etag}"),
-            };
-        }
+    if let Some(seen_etag) = seen.etag.as_deref()
+        && !etags.is_empty()
+        && !etags.contains(&normalize_etag(seen_etag))
+    {
+        return VersionCheck::Validators {
+            detail: format!("its ETag is now {seen_etag}"),
+        };
     }
     let dates: Vec<&str> = accepted
         .iter()
         .filter_map(|version| version.last_modified.as_deref())
         .collect();
-    if let Some(seen_date) = seen.last_modified.as_deref() {
-        if !dates.is_empty() && !dates.contains(&seen_date) {
-            return VersionCheck::Validators {
-                detail: format!("it was modified at {seen_date}"),
-            };
-        }
+    if let Some(seen_date) = seen.last_modified.as_deref()
+        && !dates.is_empty()
+        && !dates.contains(&seen_date)
+    {
+        return VersionCheck::Validators {
+            detail: format!("it was modified at {seen_date}"),
+        };
     }
     VersionCheck::Same
 }
@@ -147,7 +164,10 @@ pub fn retry_after_ms(value: &str, now: SystemTime) -> Option<u64> {
         return None;
     }
     if trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
-        return trimmed.parse::<u64>().ok().map(|seconds| seconds.saturating_mul(1000));
+        return trimmed
+            .parse::<u64>()
+            .ok()
+            .map(|seconds| seconds.saturating_mul(1000));
     }
     let timestamp = parse_http_date(trimmed)?;
     let now = now.duration_since(UNIX_EPOCH).ok()?.as_secs();
@@ -157,7 +177,10 @@ pub fn retry_after_ms(value: &str, now: SystemTime) -> Option<u64> {
 fn parse_http_date(value: &str) -> Option<u64> {
     // IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT"
     let value = value.trim();
-    let after_comma = value.split_once(',').map(|(_, rest)| rest.trim()).unwrap_or(value);
+    let after_comma = value
+        .split_once(',')
+        .map(|(_, rest)| rest.trim())
+        .unwrap_or(value);
     let parts: Vec<&str> = after_comma.split_whitespace().collect();
     if parts.len() < 4 {
         return None;
@@ -204,14 +227,16 @@ pub fn is_html_content_type(content_type: Option<&str>) -> bool {
     let Some(value) = content_type else {
         return false;
     };
-    let mime = value.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let mime = value
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     mime == "text/html" || mime == "application/xhtml+xml"
 }
 
-pub fn header_value<'a>(
-    headers: &'a hyper::HeaderMap,
-    name: &str,
-) -> Option<&'a str> {
+pub fn header_value<'a>(headers: &'a hyper::HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
@@ -224,7 +249,9 @@ pub fn validate_url(raw: &str) -> Result<Url, HttpError> {
         return Err(HttpError::invalid_url("URL exceeds 16384 characters"));
     }
     if raw.bytes().any(|byte| byte <= 0x20 || byte == 0x7f) {
-        return Err(HttpError::invalid_url("URL contains whitespace or control characters"));
+        return Err(HttpError::invalid_url(
+            "URL contains whitespace or control characters",
+        ));
     }
     let url = Url::parse(raw).map_err(|error| HttpError::invalid_url(error.to_string()))?;
     if url.scheme() != "http" && url.scheme() != "https" {
@@ -260,14 +287,15 @@ pub fn cookie_header(url: &Url, cookies: &[BrowserCookie]) -> Option<String> {
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_ascii_lowercase();
-    let path = if url.path().is_empty() { "/" } else { url.path() };
+    let path = if url.path().is_empty() {
+        "/"
+    } else {
+        url.path()
+    };
     let mut matching: Vec<&BrowserCookie> = cookies
         .iter()
         .filter(|cookie| {
-            let domain = cookie
-                .domain
-                .trim_start_matches('.')
-                .to_ascii_lowercase();
+            let domain = cookie.domain.trim_start_matches('.').to_ascii_lowercase();
             let domain_matches = if cookie.host_only {
                 host == domain
             } else {
@@ -277,12 +305,10 @@ pub fn cookie_header(url: &Url, cookies: &[BrowserCookie]) -> Option<String> {
                 || (path.starts_with(&cookie.path)
                     && (cookie.path.ends_with('/')
                         || path.as_bytes().get(cookie.path.len()) == Some(&b'/')));
-            domain_matches
-                && path_matches
-                && (!cookie.secure || url.scheme() == "https")
+            domain_matches && path_matches && (!cookie.secure || url.scheme() == "https")
         })
         .collect();
-    matching.sort_by(|left, right| right.path.len().cmp(&left.path.len()));
+    matching.sort_by_key(|cookie| std::cmp::Reverse(cookie.path.len()));
     if matching.is_empty() {
         return None;
     }
@@ -310,7 +336,9 @@ fn is_bounded_text(value: &str) -> bool {
 
 pub fn validate_browser_context(browser: &BrowserContext) -> Result<(), HttpError> {
     if browser.cookies.len() > 500 {
-        return Err(HttpError::invalid_request("browser context has too many cookies"));
+        return Err(HttpError::invalid_request(
+            "browser context has too many cookies",
+        ));
     }
     if let Some(referer) = &browser.referer {
         let lower = referer.to_ascii_lowercase();
@@ -320,15 +348,15 @@ pub fn validate_browser_context(browser: &BrowserContext) -> Result<(), HttpErro
             return Err(HttpError::invalid_request("browser referer is invalid"));
         }
     }
-    if let Some(user_agent) = &browser.user_agent {
-        if !is_bounded_text(user_agent) {
-            return Err(HttpError::invalid_request("browser user agent is invalid"));
-        }
+    if let Some(user_agent) = &browser.user_agent
+        && !is_bounded_text(user_agent)
+    {
+        return Err(HttpError::invalid_request("browser user agent is invalid"));
     }
-    if let Some(name) = &browser.name {
-        if !is_bounded_text(name) || name.chars().count() > 40 {
-            return Err(HttpError::invalid_request("browser name is invalid"));
-        }
+    if let Some(name) = &browser.name
+        && (!is_bounded_text(name) || name.chars().count() > 40)
+    {
+        return Err(HttpError::invalid_request("browser name is invalid"));
     }
     for cookie in &browser.cookies {
         if !is_bounded_text(&cookie.name)
@@ -336,13 +364,17 @@ pub fn validate_browser_context(browser: &BrowserContext) -> Result<(), HttpErro
             || cookie.name.contains(';')
             || cookie.value.contains(';')
         {
-            return Err(HttpError::invalid_request("browser cookie name or value is invalid"));
+            return Err(HttpError::invalid_request(
+                "browser cookie name or value is invalid",
+            ));
         }
         if !is_bounded_text(&cookie.domain)
             || !is_bounded_text(&cookie.path)
             || !cookie.path.starts_with('/')
         {
-            return Err(HttpError::invalid_request("browser cookie domain or path is invalid"));
+            return Err(HttpError::invalid_request(
+                "browser cookie domain or path is invalid",
+            ));
         }
     }
     Ok(())
@@ -375,7 +407,10 @@ pub fn validate_headers(headers: &[HeaderPair]) -> Result<(), HttpError> {
             )));
         }
         if header.value.len() > 16_384
-            || header.value.bytes().any(|byte| byte == b'\r' || byte == b'\n' || byte == 0)
+            || header
+                .value
+                .bytes()
+                .any(|byte| byte == b'\r' || byte == b'\n' || byte == 0)
         {
             return Err(HttpError::invalid_request(format!(
                 "invalid value for header {name}"
@@ -396,11 +431,18 @@ pub fn origin_of(url: &Url) -> (String, String, u16) {
 pub fn default_file_name(url: &Url) -> String {
     let segment = url
         .path_segments()
-        .and_then(|segments| segments.filter(|segment| !segment.is_empty()).last())
+        .and_then(|mut segments| segments.rfind(|segment| !segment.is_empty()))
         .unwrap_or("");
-    let decoded = percent_decode_str(segment).decode_utf8().ok().map(|value| value.into_owned());
+    let decoded = percent_decode_str(segment)
+        .decode_utf8()
+        .ok()
+        .map(|value| value.into_owned());
     let name = decoded.unwrap_or_else(|| segment.to_string());
-    if name.is_empty() { "download".into() } else { name }
+    if name.is_empty() {
+        "download".into()
+    } else {
+        name
+    }
 }
 
 /// RFC 6266 filename parser with RFC 5987 extended values and basic RFC 2047 decoding.
@@ -415,7 +457,9 @@ pub fn parse_content_disposition_filename(disposition: &str) -> Option<String> {
         position += 1;
     }
     while position < bytes.len() {
-        while position < bytes.len() && (bytes[position] == b';' || bytes[position] == b' ' || bytes[position] == b'\t') {
+        while position < bytes.len()
+            && (bytes[position] == b';' || bytes[position] == b' ' || bytes[position] == b'\t')
+        {
             position += 1;
         }
         let key_start = position;
@@ -466,28 +510,27 @@ pub fn parse_content_disposition_filename(disposition: &str) -> Option<String> {
                     filename = Some((raw, quoted));
                 }
             }
-            "filename*" => {
-                if extended.is_none() && !quoted {
-                    extended = Some(raw);
-                }
+            "filename*" if extended.is_none() && !quoted => {
+                extended = Some(raw);
             }
             _ => {}
         }
     }
-    if let Some(value) = extended {
-        if let Some(decoded) = decode_extended_filename(&value) {
-            return Some(decoded);
-        }
+    if let Some(value) = extended
+        && let Some(decoded) = decode_extended_filename(&value)
+    {
+        return Some(decoded);
     }
-    if let Some(value) = first_quoted {
-        if !value.is_empty() {
-            return Some(decode_encoded_words(&decode_percent_lossy(&value)));
-        }
+    if let Some(value) = first_quoted
+        && !value.is_empty()
+    {
+        return Some(decode_encoded_words(&decode_percent_lossy(&value)));
     }
-    if let Some((value, quoted)) = filename {
-        if !quoted && !value.is_empty() {
-            return Some(decode_encoded_words(&decode_percent_lossy(&value)));
-        }
+    if let Some((value, quoted)) = filename
+        && !quoted
+        && !value.is_empty()
+    {
+        return Some(decode_encoded_words(&decode_percent_lossy(&value)));
     }
     None
 }
@@ -519,7 +562,10 @@ fn decode_percent_lossy(value: &str) -> String {
 
 fn decode_encoded_words(value: &str) -> String {
     let trimmed = value.trim();
-    let Some(inner) = trimmed.strip_prefix("=?").and_then(|rest| rest.strip_suffix("?=")) else {
+    let Some(inner) = trimmed
+        .strip_prefix("=?")
+        .and_then(|rest| rest.strip_suffix("?="))
+    else {
         return value.to_string();
     };
     let mut parts = inner.splitn(3, '?');
@@ -570,7 +616,7 @@ fn decode_encoded_words(value: &str) -> String {
     if charset.eq_ignore_ascii_case("utf-8") {
         String::from_utf8(bytes).unwrap_or_else(|_| value.to_string())
     } else {
-        Some(bytes.into_iter().map(char::from).collect()).unwrap_or_else(|| value.to_string())
+        bytes.into_iter().map(char::from).collect()
     }
 }
 
@@ -586,11 +632,19 @@ mod tests {
     fn content_range_parsing_is_strict() {
         assert_eq!(
             parse_content_range("bytes 0-1023/4096"),
-            Some(ServedRange { start: 0, end: 1023, total: Some(4096) })
+            Some(ServedRange {
+                start: 0,
+                end: 1023,
+                total: Some(4096)
+            })
         );
         assert_eq!(
             parse_content_range("bytes 10-19/*"),
-            Some(ServedRange { start: 10, end: 19, total: None })
+            Some(ServedRange {
+                start: 10,
+                end: 19,
+                total: None
+            })
         );
         assert_eq!(parse_content_range("bytes 5-4/10"), None);
         assert_eq!(parse_content_range("bytes 0-10/10"), None);
@@ -611,21 +665,33 @@ mod tests {
         assert_eq!(
             compare_version(
                 &accepted,
-                &FileVersion { etag: Some("\"abc\"".into()), last_modified: None, total_bytes: 100 }
+                &FileVersion {
+                    etag: Some("\"abc\"".into()),
+                    last_modified: None,
+                    total_bytes: 100
+                }
             ),
             VersionCheck::Same
         );
         assert!(matches!(
             compare_version(
                 &accepted,
-                &FileVersion { etag: Some("xyz".into()), last_modified: None, total_bytes: 101 }
+                &FileVersion {
+                    etag: Some("xyz".into()),
+                    last_modified: None,
+                    total_bytes: 101
+                }
             ),
             VersionCheck::Size { .. }
         ));
         assert!(matches!(
             compare_version(
                 &accepted,
-                &FileVersion { etag: Some("xyz".into()), last_modified: None, total_bytes: 100 }
+                &FileVersion {
+                    etag: Some("xyz".into()),
+                    last_modified: None,
+                    total_bytes: 100
+                }
             ),
             VersionCheck::Validators { .. }
         ));
@@ -684,14 +750,21 @@ mod tests {
         let url = Url::parse("https://us%40er:p%3Ass@example.test/file").unwrap();
         assert_eq!(
             basic_authorization(&url).unwrap(),
-            format!("Basic {}", base64::engine::general_purpose::STANDARD.encode("us@er:p:ss"))
+            format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD.encode("us@er:p:ss")
+            )
         );
         assert_eq!(
-            parse_content_disposition_filename("attachment; filename=\"fallback.bin\"; filename*=UTF-8''caf%C3%A9.bin").as_deref(),
+            parse_content_disposition_filename(
+                "attachment; filename=\"fallback.bin\"; filename*=UTF-8''caf%C3%A9.bin"
+            )
+            .as_deref(),
             Some("café.bin")
         );
         assert_eq!(
-            parse_content_disposition_filename("attachment; filename=\"report; final.pdf\"").as_deref(),
+            parse_content_disposition_filename("attachment; filename=\"report; final.pdf\"")
+                .as_deref(),
             Some("report; final.pdf")
         );
         assert_eq!(
@@ -704,8 +777,14 @@ mod tests {
     fn retry_after_parses_seconds_and_dates() {
         let now = UNIX_EPOCH + Duration::from_secs(784_111_777);
         assert_eq!(retry_after_ms("3", now), Some(3000));
-        assert_eq!(retry_after_ms("Sun, 06 Nov 1994 08:49:37 GMT", now), Some(0));
-        assert_eq!(retry_after_ms("Sun, 06 Nov 1994 08:49:47 GMT", now), Some(10_000));
+        assert_eq!(
+            retry_after_ms("Sun, 06 Nov 1994 08:49:37 GMT", now),
+            Some(0)
+        );
+        assert_eq!(
+            retry_after_ms("Sun, 06 Nov 1994 08:49:47 GMT", now),
+            Some(10_000)
+        );
         assert_eq!(retry_after_ms("nonsense", now), None);
     }
 

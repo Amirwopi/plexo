@@ -24,6 +24,8 @@ import { startUpdater } from './updater'
 import { testKnobs } from './testKnobs'
 import { initializeNativeCore, shutdownNativeCore } from './native/core'
 import type { DownloadManager } from './download/downloadManager'
+import { installDebugLogging } from './debug/service'
+import { getDebugWindow, openDebugWindow } from './debug/window'
 
 import { observeExit, reportFailure, setReporting } from './reporting'
 
@@ -31,6 +33,11 @@ import { observeExit, reportFailure, setReporting } from './reporting'
 // the Dock tooltip/menu bar — must be set before the app is ready. Packaged builds already get
 // this from electron-builder's productName, but setting it here keeps dev and packaged in sync.
 app.setName('Plexo')
+
+// Capture main-process console output, uncaught exceptions and unhandled rejections from the
+// start, so the Advanced Debug window's ring buffer holds startup failures too. Purely additive:
+// the original console methods and Node's crash behavior are left untouched.
+installDebugLogging()
 
 // Each e2e test runs against its own throwaway userData folder (downloads, manifests, settings).
 if (testKnobs.userDataDir) app.setPath('userData', testKnobs.userDataDir)
@@ -42,6 +49,7 @@ if (!app.requestSingleInstanceLock()) app.exit(0)
 let mainWindow: BrowserWindow | null = null
 let downloadManager: DownloadManager | null = null
 let quitAfterSuspending = false
+let quitCleanupStarted = false
 let tray: Tray | null = null
 let isQuitting = false
 let hasShownTrayNotification = false
@@ -55,6 +63,7 @@ function ensureTray(): Tray {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Open Plexo', click: () => bringForward(ensureWindow()) },
+      { label: 'Advanced Debug', click: () => openDebugWindow() },
       { type: 'separator' },
       {
         label: 'Quit Plexo',
@@ -254,7 +263,8 @@ app.whenReady().then(async () => {
       if (mainWindow.isMinimized()) mainWindow.restore()
       mainWindow.show()
       mainWindow.focus()
-    } else if (BrowserWindow.getAllWindows().length === 0) {
+    } else {
+      // Even if only the Advanced Debug window is open, activating Plexo brings back its main window.
       createWindow()
     }
   })
@@ -265,13 +275,22 @@ app.on('before-quit', (event) => {
   if (quitAfterSuspending || !downloadManager) return
 
   event.preventDefault()
+  // A second quit request while the first is still suspending must not run suspendAll() or
+  // shutdownNativeCore() concurrently with itself.
+  if (quitCleanupStarted) return
+  quitCleanupStarted = true
 
   // Guarantee the process exits even if suspending hangs
   const forceQuitTimeout = setTimeout(() => {
     app.exit(0)
   }, 3000)
 
-  void Promise.allSettled([downloadManager.suspendAll(), shutdownNativeCore()]).finally(() => {
+  // Suspend downloads (pausing native operations and persisting their checkpoints) before
+  // shutting the native core down; shutting it down first would cancel those operations mid-pause.
+  void (async () => {
+    await Promise.allSettled([downloadManager.suspendAll()])
+    await Promise.allSettled([shutdownNativeCore()])
+  })().finally(() => {
     clearTimeout(forceQuitTimeout)
     quitAfterSuspending = true
     app.exit(0)
@@ -279,6 +298,11 @@ app.on('before-quit', (event) => {
 })
 
 app.on('window-all-closed', () => {
+  // The Advanced Debug window is a normal secondary window: closing it while the primary window
+  // exists (or is hidden in the tray) never reaches here, and while it stays open after the primary
+  // window closed it keeps the app alive. Only once it too is gone does this event decide whether
+  // to quit (no background work) or stay in the tray.
+  if (getDebugWindow()) return
   const activeCount = downloadManager?.activeDownloadCount() ?? 0
   if (!keepsRunningForBrowser() && activeCount === 0) return app.quit()
   ensureTray()

@@ -514,7 +514,7 @@ export type ProxyProtocol = 'http' | 'socks5'
 export interface ProxyProfileSummary {
   id: string
   name?: string
-  type: ProxyProtocol
+  type: ProxyType
   host: string
   port: number
   username?: string
@@ -528,7 +528,7 @@ export interface ProxyProfileSummary {
 export interface ProxyProfileInput {
   id?: string
   name?: string
-  type: ProxyProtocol
+  type: ProxyType
   host: string
   port: number
   username?: string
@@ -652,7 +652,7 @@ export interface AppSettings {
   /** How speeds are shown everywhere; sizes stay in bytes either way. */
   speedUnit?: SpeedUnit
   browserExtensionUsed?: boolean
-  /** HTTP engine selection; legacy installs remain on TypeScript until Rust is explicitly chosen. */
+  /** HTTP engine selection. Rust is the default; TypeScript is the reference/fallback engine. */
   httpBackend?: 'rust' | 'typescript'
   /** Whether unsupported Rust requests may use the TypeScript HTTP transfer implementation. */
   httpFallback?: boolean
@@ -726,7 +726,8 @@ interface StartDownloadRequestBase {
 
 export interface StartHttpDownloadRequest extends StartDownloadRequestBase {
   kind: 'http'
-  /** Immutable user choice captured before the operation starts; absent on legacy requests = direct. */
+  /** Immutable per-download proxy choice: absent keeps each network's configured proxy,
+   * `direct` forces no proxy, and `proxy` routes every selected network through the saved profile. */
   proxySelection?: { mode: 'direct' } | { mode: 'proxy'; profileId: string }
   /** The link as it was given, when `url` is where it redirected to. A signed link it redirects
    * to (a CDN's, an S3 presigned one) can run out mid-download; this one is asked for a fresh

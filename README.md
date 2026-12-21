@@ -1,4 +1,4 @@
-<p align="center">
+﻿<p align="center">
   <img src="build/icon.png" width="128" alt="Plexo icon">
 </p>
 
@@ -10,10 +10,10 @@
 </p>
 
 <p align="center">
-  <a href="https://getplexo.app">Download</a> ·
-  <a href="#features">Features</a> ·
-  <a href="#troubleshooting">Troubleshooting</a> ·
-  <a href="#how-it-works">How it works</a> ·
+  <a href="https://getplexo.app">Download</a> Â·
+  <a href="#features">Features</a> Â·
+  <a href="#troubleshooting">Troubleshooting</a> Â·
+  <a href="#how-it-works">How it works</a> Â·
   <a href="#build-from-source">Build</a>
 </p>
 
@@ -57,7 +57,7 @@ https://github.com/user-attachments/assets/e57728f4-fb63-441f-839c-174eef954b17
 ### Browser integration
 
 - Capture downloads or send individual links to Plexo
-- Download files using your browser’s authenticated session
+- Download files using your browserâ€™s authenticated session
 - Exclude websites and skip small files
 
 ### Download management
@@ -76,6 +76,12 @@ https://github.com/user-attachments/assets/e57728f4-fb63-441f-839c-174eef954b17
 - Switch to Slow mode for calls and streaming
 - Set daily, weekly or monthly data allowances
 - Schedule downloads by time and day
+
+### Engine, proxies and diagnostics
+
+- Rust HTTP engine by default on Windows x64 and Linux x64, with the TypeScript engine as reference and capability fallback
+- Per-network HTTP, HTTPS, SOCKS4 and SOCKS5 proxies plus saved proxy profiles with keychain-sealed credentials and per-download selection
+- Advanced Debug window (`Ctrl+Shift+D`) with live redacted main/renderer logs, engine and download diagnostics, filtering and JSON export
 
 <a id="set-up-more-than-one-network"></a>
 
@@ -115,7 +121,7 @@ Plexo can use any connection your operating system shows as a network adapter.
 <summary><strong>Windows uses only one network</strong></summary>
 <br>
 
-If Windows turns Wi-Fi off when Ethernet is plugged in, open the Group Policy Editor (`gpedit.msc`), go to _Computer Configuration_ › _Administrative Templates_ › _Network_ › _Windows Connection Manager_, and set **Minimize the number of simultaneous connections to the Internet or a Windows domain** to **Disabled**.
+If Windows turns Wi-Fi off when Ethernet is plugged in, open the Group Policy Editor (`gpedit.msc`), go to _Computer Configuration_ â€º _Administrative Templates_ â€º _Network_ â€º _Windows Connection Manager_, and set **Minimize the number of simultaneous connections to the Internet or a Windows domain** to **Disabled**.
 
 If both stay connected but one sits idle in Plexo, Windows may be sending its traffic out the other network. Add your setup to [#65](https://github.com/anmolkapil/plexo/issues/65).
 
@@ -151,23 +157,24 @@ Each network needs its own internet connection to add bandwidth. Plexo combines 
 
 ## Build from source
 
-You need Node.js 22.13 or later and npm 9 or later.
+You need Node.js 22.13 or later and pnpm 10 or later.
 
 ```bash
 git clone https://github.com/anmolkapil/plexo.git
 cd plexo
-npm ci
-npm run dev
+pnpm install --frozen-lockfile
+pnpm dev
 ```
 
-| Command                   | What it does                                                  |
-| ------------------------- | ------------------------------------------------------------- |
-| `npm run test:e2e:smoke`  | Playwright smoke tests                                        |
-| `npm run test:e2e`        | The full end-to-end suite                                     |
-| `npm run build:win`       | Creates the Windows installer in `dist/`                      |
-| `npm run build:unpack`    | Creates an unpacked app for the current platform in `dist/`   |
-| `npm run build:linux`     | Creates AppImage, `.deb`, `.rpm` and `.tar.gz` in `dist/`     |
-| `npm run build:extension` | Builds the Chrome and Firefox extensions in `extension/dist/` |
+| Command                | What it does                                                  |
+| ---------------------- | ------------------------------------------------------------- |
+| `pnpm test:unit`       | Proxy, debug, filename and Rust adapter unit tests            |
+| `pnpm test:e2e:smoke`  | Playwright smoke tests                                        |
+| `pnpm test:e2e`        | The full end-to-end suite                                     |
+| `pnpm build:win`       | Creates the Windows installer in `dist/`                      |
+| `pnpm build:unpack`    | Creates an unpacked app for the current platform in `dist/`   |
+| `pnpm build:linux`     | Creates AppImage, `.deb`, `.rpm` and `.tar.gz` in `dist/`     |
+| `pnpm build:extension` | Builds the Chrome and Firefox extensions in `extension/dist/` |
 
 Run platform packaging commands on the corresponding operating system. Local builds are unsigned unless signing credentials are configured. [CONTRIBUTING.md](CONTRIBUTING.md) covers packaging requirements, extension setup and testing.
 

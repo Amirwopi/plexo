@@ -47,17 +47,12 @@ impl HttpError {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ControlSignal {
+    #[default]
     Run,
     Pause,
     Cancel,
-}
-
-impl Default for ControlSignal {
-    fn default() -> Self {
-        Self::Run
-    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -87,19 +82,14 @@ pub struct BrowserContext {
     pub name: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ProxyKind {
+    #[default]
     Http,
     Https,
     Socks4,
     Socks5,
-}
-
-impl Default for ProxyKind {
-    fn default() -> Self {
-        Self::Http
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -189,6 +179,15 @@ pub struct DownloadRequest {
     pub max_connections: usize,
     pub networks: Vec<NetworkConfig>,
     pub streams_per_network: Option<usize>,
+    /// Optional upper bound for planned block size; lets the manager's chunk grid be mirrored.
+    pub block_size_bytes: Option<u64>,
+    /// Slow-connection refresh thresholds. A worker receiving below the slow threshold after the
+    /// warmup + observation window yields its block for another connection.
+    pub slow_warmup_ms: u64,
+    pub slow_for_ms: u64,
+    /// How long a server answering busy (429/503 with Retry-After) is waited out before those
+    /// refusals count as ordinary failed attempts against the retry budget.
+    pub server_busy_for_ms: u64,
     pub speed_limit_bytes_per_sec: Option<u64>,
     pub browser: Option<BrowserContext>,
     pub headers: Vec<HeaderPair>,
@@ -198,6 +197,9 @@ pub struct DownloadRequest {
     pub retry_base_ms: u64,
     pub max_redirects: usize,
     pub resume: bool,
+    /// The caller already compared the existing staging bytes with the new link/source before
+    /// asking to resume it (relink). URL/validator changes are then expected and progress is kept.
+    pub verified_relink: bool,
     pub expected_sha256: Option<String>,
     pub finalize: bool,
     pub metadata_path: Option<PathBuf>,
@@ -217,6 +219,10 @@ impl DownloadRequest {
             max_connections,
             networks: Vec::new(),
             streams_per_network: None,
+            block_size_bytes: None,
+            slow_warmup_ms: 5_000,
+            slow_for_ms: 10_000,
+            server_busy_for_ms: 5 * 60_000,
             speed_limit_bytes_per_sec: None,
             browser: None,
             headers: Vec::new(),
@@ -226,6 +232,7 @@ impl DownloadRequest {
             retry_base_ms: 250,
             max_redirects: 10,
             resume: true,
+            verified_relink: false,
             expected_sha256: None,
             finalize: false,
             metadata_path: None,
