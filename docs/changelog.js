@@ -10,6 +10,21 @@
 
   root.PlexoChangelog = [
     {
+      version: 'v1.1.2',
+      items: [
+        {
+          kind: 'fixed',
+          title: 'Multi-network recovery',
+          text: 'A network that keeps failing stops holding up the download and hands its blocks to the other networks, while a network that drops out and comes back is used again. Load balancers that label identical bytes with different ETags no longer fail a download.'
+        },
+        {
+          kind: 'fixed',
+          title: 'Stalls and timeouts',
+          text: 'Stalled and timed-out connections are retried for as long as the network is there instead of being counted as wrong answers.'
+        }
+      ]
+    },
+    {
       version: 'v1.1.1',
       items: [
         {
