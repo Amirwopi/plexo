@@ -2342,6 +2342,8 @@ pub async fn download_with_rate(
                             "ERR_NETWORK"
                                 | "ERR_NETWORK_CONNECT_FAILED"
                                 | "ERR_CONNECT_TIMEOUT"
+                                | "ERR_TIMEOUT"
+                                | "ERR_STALL_TIMEOUT"
                                 | "ERR_DNS_RESOLUTION_FAILED"
                         );
                         let now = crate::model::now_ms();
