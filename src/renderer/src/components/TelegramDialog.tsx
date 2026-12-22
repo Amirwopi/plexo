@@ -46,9 +46,12 @@ function TelegramPanel({ onDone }: { onDone: () => void }): React.JSX.Element {
 
   useEffect(() => {
     let stale = false
-    void window.plexo.telegramState().then((state) => {
-      if (!stale) setAuth(state)
-    })
+    void window.plexo
+      .telegramState()
+      .then((state) => {
+        if (!stale) setAuth(state)
+      })
+      .catch(() => {})
     const unsubscribe = window.plexo.onTelegramAuth((state) => setAuth(state))
     return () => {
       stale = true
@@ -132,14 +135,22 @@ function TelegramLogin({ auth }: { auth: TelegramAuthState }): React.JSX.Element
   const [code, setCode] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
+  const [localError, setLocalError] = useState<string | null>(null)
   // Bundled builds lead with Plexo's own credentials; the user's own api keys are one toggle
   // away — the api_hash never comes prefilled (main never sends it), and stored own keys keep
   // winning while the fields stay empty (see main's startLogin).
   const [showApi, setShowApi] = useState(auth.bundled !== true)
 
+  const displayError = auth.error ?? localError
+
   const run = (work: () => Promise<void>): void => {
     setBusy(true)
-    void work().finally(() => setBusy(false))
+    setLocalError(null)
+    void work()
+      .catch((cause) => {
+        setLocalError(describeError(cause))
+      })
+      .finally(() => setBusy(false))
   }
 
   const startQr = useCallback((): void => {
@@ -175,9 +186,9 @@ function TelegramLogin({ auth }: { auth: TelegramAuthState }): React.JSX.Element
             autoFocus
           />
         </div>
-        {auth.error && (
+        {displayError && (
           <p role="alert" className={errorClass}>
-            {auth.error}
+            {displayError}
           </p>
         )}
         <Button type="submit" disabled={busy || password.length === 0}>
@@ -211,9 +222,9 @@ function TelegramLogin({ auth }: { auth: TelegramAuthState }): React.JSX.Element
             autoFocus
           />
         </div>
-        {auth.error && (
+        {displayError && (
           <p role="alert" className={errorClass}>
-            {auth.error}
+            {displayError}
           </p>
         )}
         <Button type="submit" disabled={busy || code.trim().length === 0}>
@@ -260,7 +271,15 @@ function TelegramLogin({ auth }: { auth: TelegramAuthState }): React.JSX.Element
             Waiting for scan…
           </p>
         )}
-        <Button type="button" variant="ghost" size="xs" onClick={() => setMode('form')}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          onClick={() => {
+            setLocalError(null)
+            setMode('form')
+          }}
+        >
           Sign in with a phone number instead
         </Button>
       </div>
@@ -343,16 +362,24 @@ function TelegramLogin({ auth }: { auth: TelegramAuthState }): React.JSX.Element
           {showApi ? 'Use Plexo’s api keys instead' : 'Use your own api keys (advanced)'}
         </Button>
       )}
-      {auth.error && (
+      {displayError && (
         <p role="alert" className={errorClass}>
-          {auth.error}
+          {displayError}
         </p>
       )}
       <Button type="submit" disabled={busy || !phone || (needsApiFields && (!apiId || !apiHash))}>
         {busy ? 'Sending code…' : 'Send code'}
       </Button>
       {canQr && (
-        <Button type="button" variant="ghost" size="xs" onClick={() => setMode('qr')}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          onClick={() => {
+            setLocalError(null)
+            setMode('qr')
+          }}
+        >
           Use the QR code instead
         </Button>
       )}

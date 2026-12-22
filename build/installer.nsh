@@ -1,5 +1,12 @@
 # Custom NSIS hooks, picked up automatically by electron-builder from build/installer.nsh.
 
+# Grants ALL APPLICATION PACKAGES (S-1-15-2-1) inherited Read & Execute access to the install
+# directory on both fresh installs and silent auto-updates so Electron's sandboxed processes can
+# always launch even when %LOCALAPPDATA%\Programs carries an AppContainer SID without it (#347).
+!macro customInstall
+  nsExec::ExecToLog '"$SYSDIR\icacls.exe" "$INSTDIR" /grant "*S-1-15-2-1:(OI)(CI)(RX)" /T /C /Q'
+!macroend
+
 # Replaces electron-builder's default finish page (assistedInstaller.nsh) to add a
 # "Create a desktop shortcut" checkbox, checked by default. The install step has already created
 # the shortcut (createDesktopShortcut in electron-builder.yml), so the checkbox only decides whether

@@ -181,12 +181,28 @@ pub async fn connect_bound(
     if let Some(device) = options.interface.as_deref() {
         validate_interface_name(device)?;
     }
-    // Loopback destinations (e.g. a local proxy on 127.0.0.1 / ::1) never leave the host.
-    // Binding a non-loopback LAN source address before connecting to loopback fails on Windows
-    // and Linux (WSAEADDRNOTAVAIL / EINVAL), while a loopback source address (e.g. 127.0.0.2 in
-    // tests) stays bound when its family matches so virtual loopback networks remain distinct.
+    // Loopback destinations (such as a local proxy on 127.0.0.1 / ::1) never leave the host.
+    // On Windows (or when address families differ), binding a non-loopback LAN source address
+    // before connecting to loopback fails (WSAEADDRNOTAVAIL / family mismatch). On Linux, a
+    // same-family local LAN address can bind when connecting to loopback (used by multi-network
+    // loopback tests to distinguish source adapters); if that bind fails for a non-loopback
+    // address, fall back to an unbound loopback socket instead of failing the local hop.
+    let family_matches = |local: &IpAddr| IpFamily::of(local) == IpFamily::of(&remote.ip());
     let bind_local = options.local_address.filter(|local| {
-        !loopback || (local.is_loopback() && IpFamily::of(local) == IpFamily::of(&remote.ip()))
+        if !loopback {
+            return true;
+        }
+        if !family_matches(local) {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            local.is_loopback()
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
     });
     if let Some(local) = bind_local {
         if IpFamily::of(&local) != IpFamily::of(&remote.ip()) {
@@ -237,12 +253,14 @@ pub async fn connect_bound(
     }
     if let Some(local) = bind_local {
         let bind_addr = SockAddr::from(SocketAddr::new(local, 0));
-        socket.bind(&bind_addr).map_err(|error| {
-            NetworkError::new(
-                NetworkErrorCode::ConnectFailed,
-                format!("could not bind source address {local}: {error}"),
-            )
-        })?;
+        if let Err(error) = socket.bind(&bind_addr) {
+            if !(loopback && !local.is_loopback()) {
+                return Err(NetworkError::new(
+                    NetworkErrorCode::ConnectFailed,
+                    format!("could not bind source address {local}: {error}"),
+                ));
+            }
+        }
     }
 
     let target = SockAddr::from(remote);

@@ -6,7 +6,7 @@ import { sendCode, signInUserWithQrCode } from 'telegram/client/auth'
 import { computeCheck } from 'telegram/Password'
 import { FloodWaitError, FileMigrateError } from 'telegram/errors'
 import { strippedPhotoToJpg } from 'telegram/Utils'
-import { LogLevel } from 'telegram/extensions/Logger'
+import { Logger, LogLevel } from 'telegram/extensions/Logger'
 import type { MTProtoSender } from 'telegram/network'
 import QRCode from 'qrcode'
 import bigInt from 'big-integer'
@@ -48,8 +48,10 @@ const FILE_SENDER_POOL = 8
 
 /** Fast direct reachability budget before falling back to enabled proxy profiles. */
 const DIRECT_CONNECT_TIMEOUT_MS = 4_500
-/** Budget for each proxy profile test (proxy tunnel + MTProto handshake). */
+/** Socket connect budget for each proxy profile test. */
 const PROXY_CONNECT_TIMEOUT_MS = 9_000
+/** Full handshake budget (proxy tunnel + MTProto DH auth + GetConfig) for a proxy candidate. */
+const PROXY_HANDSHAKE_TIMEOUT_MS = 15_000
 /** Live reconnect timeout once a route has been established. */
 const LIVE_CONNECT_TIMEOUT_MS = 12_000
 
@@ -338,6 +340,11 @@ export class TelegramService implements TelegramServiceApi {
   private phoneCodeHash?: string
   /** The live QR sign-in, so switching to the phone flow or signing out can stop its polling. */
   private qrAbort?: AbortController
+  /** Monotonic counter + abort controller so a newer connect supersedes any in-flight attempt. */
+  private connectGeneration = 0
+  private connectAbort?: AbortController
+  /** Lifetime abort controller per TelegramClient so closeClient kills in-flight sockets too. */
+  private clientAborts = new WeakMap<TelegramClient, AbortController>()
   /** Locked proxy profile id once a proxy fallback succeeds; reused for the rest of the session. */
   private activeProxyId?: string
   /** Current active connection route (direct or proxy), surfaced in authState (no secrets). */
@@ -376,6 +383,7 @@ export class TelegramService implements TelegramServiceApi {
     const client = target ?? this.client
     if (!client) return
     if (client === this.client) this.client = undefined
+    this.clientAborts.get(client)?.abort()
     try {
       await client.destroy()
     } catch {
@@ -434,48 +442,85 @@ export class TelegramService implements TelegramServiceApi {
   private async connectCandidate(
     session: string,
     socketProxy: TelegramSocketProxy,
-    timeoutMs: number
+    timeoutMs: number,
+    externalSignal?: AbortSignal
   ): Promise<TelegramClient> {
     if (!this.credentials) throw new Error('Telegram credentials are missing.')
+    if (externalSignal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError')
+    }
+
+    const clientAbort = new AbortController()
+    const onExternalAbort = (): void => clientAbort.abort()
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true })
+    socketProxy.signal = clientAbort.signal
+
+    // Pass LogLevel.NONE via baseLogger so GramJS does not print ANSI startup banners or
+    // raw "[WebSocket connection failed]" errors during expected direct-to-proxy fallback probing.
     const client = new TelegramClient(
       new StringSession(session),
       this.credentials.apiId,
       this.credentials.apiHash,
       {
+        baseLogger: new Logger(LogLevel.NONE),
         connectionRetries: 1,
-        retryDelay: 500,
+        retryDelay: 0,
         timeout: Math.max(3, Math.ceil(timeoutMs / 1000)),
         autoReconnect: true,
         networkSocket: TelegramProxySocket as never,
         proxy: socketProxy as never
       }
     )
-    client.setLogLevel(LogLevel.ERROR)
+    this.clientAborts.set(client, clientAbort)
+
+    let lastError: unknown
+    client.onError = async (err: Error) => {
+      lastError = err
+    }
+
     let timer: NodeJS.Timeout | undefined
     try {
-      await Promise.race([
+      const connected = await Promise.race([
         client.connect(),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error('Timed out connecting to Telegram.')),
-            timeoutMs
-          )
+          timer = setTimeout(() => {
+            clientAbort.abort()
+            reject(new Error('Timed out connecting to Telegram.'))
+          }, timeoutMs)
           timer.unref?.()
         })
       ])
-      // Once connected, allow normal reconnect retries through this exact working route.
+      // GramJS's TelegramClient.connect() resolves to `false` (rather than throwing) when
+      // MTProtoSender.connect() exhausts its attempts — verify it actually connected.
+      if (connected !== true || !client.connected) {
+        throw lastError ?? new Error('Could not connect to Telegram.')
+      }
+      if (externalSignal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError')
+      }
+      externalSignal?.removeEventListener('abort', onExternalAbort)
+
+      // Once connected, allow normal reconnect retries through this exact working route and
+      // route any future GramJS runtime errors into the structured debug log.
       socketProxy.connectTimeoutMs = LIVE_CONNECT_TIMEOUT_MS
+      client.onError = async (err: Error) => {
+        writeDebugLog({ level: 'warn', scope: 'telegram', message: describeError(err) })
+      }
       const internals = client as unknown as {
         _connectionRetries?: number
-        _sender?: { _retries?: number; _reconnectRetries?: number }
+        _retryDelay?: number
+        _sender?: { _retries?: number; _delay?: number; _reconnectRetries?: number }
       }
       internals._connectionRetries = 3
+      internals._retryDelay = 1000
       if (internals._sender) {
         internals._sender._retries = 3
+        internals._sender._delay = 1000
         internals._sender._reconnectRetries = 5
       }
       return client
     } catch (error) {
+      externalSignal?.removeEventListener('abort', onExternalAbort)
       await this.closeClient(client)
       throw error
     } finally {
@@ -485,6 +530,11 @@ export class TelegramService implements TelegramServiceApi {
 
   private async openWithSession(session: string): Promise<TelegramClient> {
     if (!this.credentials) throw new Error('Telegram credentials are missing.')
+    const generation = ++this.connectGeneration
+    this.connectAbort?.abort()
+    const attemptAbort = new AbortController()
+    this.connectAbort = attemptAbort
+
     await this.closeClient()
     const settings = await loadSettings().catch(() => ({ telegramProxyProfileId: undefined }))
     const preferredProxyId = settings.telegramProxyProfileId
@@ -492,13 +542,15 @@ export class TelegramService implements TelegramServiceApi {
     const result = await connectTelegramWithFallback<TelegramClient>({
       activeProxyId: this.activeProxyId,
       preferredProxyId,
+      signal: attemptAbort.signal,
       listProfiles: () => listProxyProfiles(),
       resolveProfile: (id) => resolveProxyProfile(id),
       tryDirect: () =>
         this.connectCandidate(
           session,
           { connectTimeoutMs: DIRECT_CONNECT_TIMEOUT_MS },
-          DIRECT_CONNECT_TIMEOUT_MS + 1_500
+          DIRECT_CONNECT_TIMEOUT_MS + 1_500,
+          attemptAbort.signal
         ),
       tryProxy: (profile: ResolvedProxyProfile) =>
         this.connectCandidate(
@@ -507,12 +559,19 @@ export class TelegramService implements TelegramServiceApi {
             proxy: resolvedProfileToProxyConfig(profile),
             connectTimeoutMs: PROXY_CONNECT_TIMEOUT_MS
           },
-          PROXY_CONNECT_TIMEOUT_MS + 2_000
+          PROXY_HANDSHAKE_TIMEOUT_MS,
+          attemptAbort.signal
         ),
       onLog: (level, message) => {
         writeDebugLog({ level, scope: 'telegram', message })
       }
     })
+
+    if (generation !== this.connectGeneration || attemptAbort.signal.aborted) {
+      await this.closeClient(result.client)
+      throw new DOMException('Aborted', 'AbortError')
+    }
+    if (this.connectAbort === attemptAbort) this.connectAbort = undefined
 
     this.client = result.client
     this.activeRoute = result.route
@@ -549,6 +608,10 @@ export class TelegramService implements TelegramServiceApi {
     if (!phone) throw new Error('Enter your phone number.')
     this.usingOwnKeys = ownGiven || !!storedOwn
     this.credentials = { apiId, apiHash, phone }
+    if (this.auth.error) {
+      this.auth = { ...this.auth, error: undefined }
+      this.onChange?.(this.authState())
+    }
     try {
       const client = await this.openWithSession('')
       const { phoneCodeHash } = await sendCode(client, { apiId, apiHash }, phone)
@@ -565,6 +628,7 @@ export class TelegramService implements TelegramServiceApi {
       }
       this.onChange?.(this.authState())
     } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return
       this.auth = {
         ...this.auth,
         awaitingCode: false,
@@ -592,6 +656,10 @@ export class TelegramService implements TelegramServiceApi {
     this.credentials = credentials
     const abort = new AbortController()
     this.qrAbort = abort
+    if (this.auth.error) {
+      this.auth = { ...this.auth, error: undefined }
+      this.onChange?.(this.authState())
+    }
     let client: TelegramClient
     try {
       client = await this.openWithSession('')
@@ -760,6 +828,9 @@ export class TelegramService implements TelegramServiceApi {
   /** Signs out and forgets everything stored. Downloads under way fail with "signed out". */
   async logout(): Promise<void> {
     this.qrAbort?.abort()
+    this.connectGeneration += 1
+    this.connectAbort?.abort()
+    this.connectAbort = undefined
     try {
       await this.client?.invoke(new Api.auth.LogOut())
     } catch {
@@ -1060,6 +1131,9 @@ export class TelegramService implements TelegramServiceApi {
    * dead session is cleared so a relaunch doesn't reconnect (and fail) every time. */
   private async authLoss(): Promise<void> {
     this.qrAbort?.abort()
+    this.connectGeneration += 1
+    this.connectAbort?.abort()
+    this.connectAbort = undefined
     await this.closeClient()
     this.phoneCodeHash = undefined
     const credentials = this.credentials

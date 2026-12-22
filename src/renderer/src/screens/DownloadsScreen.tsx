@@ -270,7 +270,7 @@ export function DownloadsScreen(): React.JSX.Element {
                     <X className="size-3" />
                   </InputGroupButton>
                 ) : (
-                  <kbd className="hidden font-mono text-[10px] text-muted-foreground/60 select-none sm:inline-block">
+                  <kbd className="hidden font-sans text-xs leading-none text-muted-foreground/60 select-none sm:inline-flex sm:items-center">
                     {'Ctrl+F'}
                   </kbd>
                 )}

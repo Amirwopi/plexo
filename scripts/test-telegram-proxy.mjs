@@ -455,6 +455,161 @@ try {
       ])
     }
   })
+
+  await test('TelegramProxySocket aborts in-flight connects via signal and falls back from HTTP CONNECT 403 on port 80 to 443', async () => {
+    // 1. Signal abort cancels a stalled connect immediately.
+    const blackholeSockets = new Set()
+    const blackhole = createTcpServer((socket) => {
+      blackholeSockets.add(socket)
+      socket.on('close', () => blackholeSockets.delete(socket))
+      // Accepts TCP but never replies to HTTP CONNECT
+    })
+    await new Promise((resolve) => blackhole.listen(0, '127.0.0.1', resolve))
+    const blackholePort = blackhole.address().port
+    const controller = new AbortController()
+    const stalled = new TelegramProxySocket({
+      proxy: {
+        enabled: true,
+        type: 'http',
+        host: '127.0.0.1',
+        port: blackholePort
+      },
+      connectTimeoutMs: 10_000,
+      signal: controller.signal
+    })
+    const started = Date.now()
+    setTimeout(() => controller.abort(), 80)
+    await assert.rejects(stalled.connect(80, '149.154.167.91'))
+    assert.ok(Date.now() - started < 2_000, 'abort should cancel connect immediately')
+    for (const socket of blackholeSockets) socket.destroy()
+    await new Promise((done) => {
+      blackhole.close(() => done())
+    })
+
+    // 2. Strict HTTP proxy rejecting port 80 with 403 retries port 443.
+    const seenTargets = []
+    const echo = await startEchoServer()
+    const strictProxy = createHttpServer()
+    strictProxy.on('connect', (req, client, head) => {
+      seenTargets.push(req.url)
+      if (req.url.endsWith(':80')) {
+        client.end('HTTP/1.1 403 Forbidden\r\n\r\n')
+        return
+      }
+      const target = netConnect(echo.port, '127.0.0.1', () => {
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        if (head.length > 0) target.write(head)
+        target.pipe(client)
+        client.pipe(target)
+      })
+      target.on('error', () => client.destroy())
+      client.on('error', () => target.destroy())
+    })
+    await new Promise((resolve) => strictProxy.listen(0, '127.0.0.1', resolve))
+    const strictPort = strictProxy.address().port
+    try {
+      const sock = new TelegramProxySocket({
+        proxy: {
+          enabled: true,
+          type: 'http',
+          host: '127.0.0.1',
+          port: strictPort
+        },
+        connectTimeoutMs: 3000
+      })
+      await sock.connect(80, '149.154.167.91')
+      sock.write(Buffer.from('port443-ok'))
+      const reply = await sock.readExactly(10)
+      assert.equal(reply.toString('utf8'), 'port443-ok')
+      await sock.close()
+      assert.deepEqual(seenTargets, ['149.154.167.91:80', '149.154.167.91:443'])
+    } finally {
+      await Promise.all([
+        echo.close(),
+        new Promise((done) => {
+          strictProxy.closeAllConnections()
+          strictProxy.close(() => done())
+        })
+      ])
+    }
+  })
+
+  await test('GramJS TelegramClient.connect() returns false on unreachable direct endpoint and does not falsely succeed', async () => {
+    const { TelegramClient } = await import('telegram')
+    const { StringSession } = await import('telegram/sessions/index.js')
+    const { Logger, LogLevel } = await import('telegram/extensions/Logger.js')
+
+    // Reserve and immediately close a local port so direct TCP fails fast with ECONNREFUSED.
+    const closedServer = createTcpServer()
+    await new Promise((resolve) => closedServer.listen(0, '127.0.0.1', resolve))
+    const closedPort = closedServer.address().port
+    await new Promise((done) => closedServer.close(() => done()))
+
+    const session = new StringSession('')
+    session.setDC(4, '127.0.0.1', closedPort)
+    class ClosedPortSocket extends TelegramProxySocket {
+      connect(_port, ip) {
+        return super.connect(closedPort, ip)
+      }
+    }
+    const abort = new AbortController()
+    const client = new TelegramClient(session, 12345, '0123456789abcdef0123456789abcdef', {
+      baseLogger: new Logger(LogLevel.NONE),
+      connectionRetries: 1,
+      retryDelay: 0,
+      timeout: 2,
+      autoReconnect: false,
+      networkSocket: ClosedPortSocket,
+      proxy: { connectTimeoutMs: 1_500, signal: abort.signal }
+    })
+    let capturedError = null
+    client.onError = async (err) => {
+      capturedError = err
+    }
+    const connected = await client.connect()
+    abort.abort()
+    await client.destroy()
+
+    assert.equal(connected, false)
+    assert.equal(client.connected, false)
+    assert.ok(capturedError instanceof Error)
+  })
+
+  await test('connectTelegramWithFallback stops immediately when aborted', async () => {
+    const controller = new AbortController()
+    let proxyAttempted = false
+    await assert.rejects(
+      routing.connectTelegramWithFallback({
+        signal: controller.signal,
+        listProfiles: async () => [
+          {
+            id: 'p1',
+            name: 'telegram',
+            type: 'socks5',
+            host: '127.0.0.1',
+            port: 10808,
+            hasPassword: false,
+            enabled: true,
+            createdAt: 1,
+            updatedAt: 1
+          }
+        ],
+        resolveProfile: async () => {
+          throw new Error('should not resolve after abort')
+        },
+        tryDirect: async () => {
+          controller.abort()
+          throw new Error('direct aborted')
+        },
+        tryProxy: async () => {
+          proxyAttempted = true
+          return 'proxy-client'
+        }
+      }),
+      (err) => err?.name === 'AbortError'
+    )
+    assert.equal(proxyAttempted, false)
+  })
 } finally {
   await rm(temp, { recursive: true, force: true, maxRetries: 5 })
 }

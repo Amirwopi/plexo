@@ -77,7 +77,14 @@ export interface TelegramFallbackOptions<T> {
   resolveProfile: (id: string) => Promise<ResolvedProxyProfile>
   tryDirect: () => Promise<T>
   tryProxy: (profile: ResolvedProxyProfile) => Promise<T>
+  signal?: AbortSignal
   onLog?: (level: 'info' | 'warn', message: string) => void
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError')
+  }
 }
 
 function safeErrorText(error: unknown): string {
@@ -95,11 +102,13 @@ export async function connectTelegramWithFallback<T>(
   options: TelegramFallbackOptions<T>
 ): Promise<TelegramFallbackResult<T>> {
   const log = options.onLog ?? (() => {})
+  throwIfAborted(options.signal)
 
   // 1. Once a proxy succeeded in this session, keep using it without re-probing direct every time.
   if (options.activeProxyId) {
     try {
       const locked = await options.resolveProfile(options.activeProxyId)
+      throwIfAborted(options.signal)
       const label = formatTelegramProxyLabel(locked)
       const client = await options.tryProxy(locked)
       return {
@@ -108,6 +117,7 @@ export async function connectTelegramWithFallback<T>(
         lockedProxyId: locked.id
       }
     } catch (error) {
+      throwIfAborted(options.signal)
       log(
         'warn',
         `Locked Telegram proxy failed (${safeErrorText(error)}); re-checking direct and enabled proxy profiles.`
@@ -116,6 +126,7 @@ export async function connectTelegramWithFallback<T>(
   }
 
   // 2. Check direct connection to Telegram first.
+  throwIfAborted(options.signal)
   log('info', 'Checking direct connection to Telegram…')
   let directError: unknown
   try {
@@ -123,6 +134,7 @@ export async function connectTelegramWithFallback<T>(
     log('info', 'Connected to Telegram directly.')
     return { client, route: { mode: 'direct' } }
   } catch (error) {
+    throwIfAborted(options.signal)
     directError = error
     log(
       'warn',
@@ -131,10 +143,12 @@ export async function connectTelegramWithFallback<T>(
   }
 
   // 3. Direct failed: try enabled proxy profiles in priority order.
+  throwIfAborted(options.signal)
   let profiles: ProxyProfileSummary[] = []
   try {
     profiles = await options.listProfiles()
   } catch (error) {
+    throwIfAborted(options.signal)
     log('warn', `Could not read proxy profiles (${safeErrorText(error)}).`)
     throw directError
   }
@@ -148,17 +162,20 @@ export async function connectTelegramWithFallback<T>(
 
   const failures: string[] = []
   for (const summary of candidates) {
+    throwIfAborted(options.signal)
     const label = formatTelegramProxyLabel(summary)
     let resolved: ResolvedProxyProfile
     try {
       resolved = await options.resolveProfile(summary.id)
     } catch (error) {
+      throwIfAborted(options.signal)
       const reason = safeErrorText(error)
       log('warn', `Skipping proxy profile ${label}: ${reason}`)
       failures.push(`${label}: ${reason}`)
       continue
     }
 
+    throwIfAborted(options.signal)
     log('info', `Testing Telegram connection via proxy ${label}…`)
     try {
       const client = await options.tryProxy(resolved)
@@ -169,6 +186,7 @@ export async function connectTelegramWithFallback<T>(
         lockedProxyId: resolved.id
       }
     } catch (error) {
+      throwIfAborted(options.signal)
       const reason = safeErrorText(error)
       log('warn', `Telegram connection via proxy ${label} failed: ${reason}`)
       failures.push(`${label}: ${reason}`)

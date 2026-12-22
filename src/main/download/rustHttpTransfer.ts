@@ -334,9 +334,15 @@ export class RustHttpTransfer implements Transfer {
           : iface.addresses.length === 1
             ? iface.addresses[0]
             : undefined
+      // Only omit a non-loopback LAN source address when connecting through a loopback proxy
+      // (e.g. 127.0.0.1:10808). Direct loopback targets keep the matching-family source address
+      // so Linux multi-network loopback tests preserve per-adapter attribution.
       const local =
         candidate &&
-        (!nextHopIsLoopback || candidate.address.startsWith('127.') || candidate.address === '::1')
+        (!proxy ||
+          !nextHopIsLoopback ||
+          candidate.address.startsWith('127.') ||
+          candidate.address === '::1')
           ? candidate
           : undefined
       return {

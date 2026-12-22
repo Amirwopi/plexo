@@ -237,36 +237,33 @@ impl BoundConnector {
             || bare
                 .parse::<std::net::IpAddr>()
                 .is_ok_and(|ip| ip.is_loopback());
-        let family = if proxy_is_loopback {
-            // Keep family filter only when a loopback source address (e.g. e2e virtual adapter)
-            // is also loopback; a LAN source address's family must not block a 127.0.0.1/::1 proxy.
-            self.options
-                .local_address
-                .filter(|local| local.is_loopback())
-                .map(|local| IpFamily::of(&local))
-        } else {
-            self.options.family
-        };
-        self.connect_tcp_with_family(host, port, family).await
+        let mut options = self.options.clone();
+        if proxy_is_loopback {
+            // Keep source binding only when the source address itself is loopback (e.g. e2e
+            // virtual adapters); a LAN/IPv6 source address must not block a 127.0.0.1/::1 proxy.
+            options.local_address = options.local_address.filter(|local| local.is_loopback());
+            options.family = options.local_address.map(|local| IpFamily::of(&local));
+        }
+        self.connect_tcp_with_options(host, port, &options).await
     }
 
     async fn connect_tcp(&self, host: &str, port: u16) -> Result<TcpStream, ConnectFailure> {
-        self.connect_tcp_with_family(host, port, self.options.family)
+        self.connect_tcp_with_options(host, port, &self.options)
             .await
     }
 
-    async fn connect_tcp_with_family(
+    async fn connect_tcp_with_options(
         &self,
         host: &str,
         port: u16,
-        family: Option<IpFamily>,
+        options: &ConnectOptions,
     ) -> Result<TcpStream, ConnectFailure> {
-        let addresses = resolve_host(host, port, family, self.options.timeout)
+        let addresses = resolve_host(host, port, options.family, options.timeout)
             .await
             .map_err(ConnectFailure::network)?;
         let mut last_error: Option<NetworkError> = None;
         for address in addresses {
-            match connect_bound(address, &self.options).await {
+            match connect_bound(address, options).await {
                 Ok(stream) => return Ok(stream),
                 Err(error) => {
                     let fatal = matches!(

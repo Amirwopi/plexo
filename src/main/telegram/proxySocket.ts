@@ -14,6 +14,8 @@ const CLOSE_ERROR = new Error('NetSocket was closed')
 export interface TelegramSocketProxy {
   proxy?: ProxyConfig
   connectTimeoutMs?: number
+  /** Aborts any in-flight connect or active socket when the owning TelegramClient is torn down. */
+  signal?: AbortSignal
 }
 
 /**
@@ -26,6 +28,8 @@ export class TelegramProxySocket {
   private readonly config?: TelegramSocketProxy
   private client?: Socket | TLSSocket
   private connectAbort: AbortController | null = null
+  private externalSignal?: AbortSignal
+  private externalAbortHandler?: () => void
   private chunks: Buffer[] = []
   private bufferedBytes = 0
   private waiter: (() => void) | null = null
@@ -33,6 +37,14 @@ export class TelegramProxySocket {
 
   constructor(proxy?: TelegramSocketProxy) {
     this.config = proxy
+  }
+
+  private detachExternalSignal(): void {
+    if (this.externalSignal && this.externalAbortHandler) {
+      this.externalSignal.removeEventListener('abort', this.externalAbortHandler)
+    }
+    this.externalSignal = undefined
+    this.externalAbortHandler = undefined
   }
 
   private wakeWaiter(): void {
@@ -82,6 +94,12 @@ export class TelegramProxySocket {
     this.bufferedBytes = 0
     this.closed = true
     this.connectAbort?.abort()
+    this.detachExternalSignal()
+
+    const externalSignal = this.config?.signal
+    if (externalSignal?.aborted) {
+      throw CLOSE_ERROR
+    }
 
     const timeoutMs = this.config?.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS
     const abort = new AbortController()
@@ -93,25 +111,58 @@ export class TelegramProxySocket {
     }, timeoutMs)
     timer.unref?.()
 
+    if (externalSignal) {
+      const onExternalAbort = (): void => {
+        abort.abort()
+        void this.close()
+      }
+      this.externalSignal = externalSignal
+      this.externalAbortHandler = onExternalAbort
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+    }
+
     let socket: Socket | TLSSocket
     try {
       const proxy = this.config?.proxy
       if (proxy?.enabled) {
-        socket = await createProxyConnection(
-          undefined,
-          ip,
-          port,
-          false,
-          proxy,
-          undefined,
-          abort.signal
-        )
+        try {
+          socket = await createProxyConnection(
+            undefined,
+            ip,
+            port,
+            false,
+            proxy,
+            undefined,
+            abort.signal
+          )
+        } catch (error) {
+          // Strict HTTP(S) proxies sometimes forbid CONNECT to port 80 while allowing port 443;
+          // Telegram MTProto servers speak the same TCPFull protocol on both ports.
+          const isHttpProxy = proxy.type === 'http' || proxy.type === 'https'
+          const rejectedPort80 =
+            port === 80 &&
+            isHttpProxy &&
+            !abort.signal.aborted &&
+            error instanceof Error &&
+            /\b40[35]\b/.test(error.message)
+          if (!rejectedPort80) throw error
+          socket = await createProxyConnection(
+            undefined,
+            ip,
+            443,
+            false,
+            proxy,
+            undefined,
+            abort.signal
+          )
+        }
       } else {
         socket = await connectDirectTcp(ip, port, abort.signal)
       }
     } catch (error) {
       clearTimeout(timer)
       if (this.connectAbort === abort) this.connectAbort = null
+      this.detachExternalSignal()
       if (timedOut) {
         throw new Error(`Timed out connecting to Telegram (${ip}:${port})`)
       }
@@ -120,8 +171,9 @@ export class TelegramProxySocket {
     clearTimeout(timer)
     if (this.connectAbort === abort) this.connectAbort = null
 
-    if (abort.signal.aborted) {
+    if (abort.signal.aborted || externalSignal?.aborted || socket.destroyed) {
       socket.destroy()
+      this.detachExternalSignal()
       throw CLOSE_ERROR
     }
 
@@ -135,12 +187,17 @@ export class TelegramProxySocket {
       this.bufferedBytes += chunk.length
       this.wakeWaiter()
     })
+    socket.on('end', () => {
+      this.closed = true
+      this.wakeWaiter()
+    })
     socket.on('error', () => {
       this.closed = true
       this.wakeWaiter()
     })
     socket.on('close', () => {
       this.closed = true
+      this.detachExternalSignal()
       this.wakeWaiter()
     })
     // proxyTunnel leaves sockets in paused mode with unshifted remainder bytes; resuming delivers
@@ -196,6 +253,7 @@ export class TelegramProxySocket {
     this.closed = true
     this.connectAbort?.abort()
     this.connectAbort = null
+    this.detachExternalSignal()
     if (this.client) {
       const socket = this.client
       this.client = undefined

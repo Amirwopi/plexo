@@ -10,6 +10,26 @@
 
   root.PlexoChangelog = [
     {
+      version: 'v1.1.5',
+      items: [
+        {
+          kind: 'fixed',
+          title: 'Telegram proxy fallback detection & login error handling',
+          text: 'Fixed Telegram direct-connection checks treating GramJS `connect()` returning `false` as connected instead of falling back to enabled proxy profiles, added port `443` fallback for strict HTTP proxies rejecting `CONNECT :80`, cancelled stale sockets on superseding attempts, silenced GramJS probe log spam, and eliminated unhandled login rejections in the Telegram dialog.'
+        },
+        {
+          kind: 'fixed',
+          title: 'Windows post-update launch permissions & installer cache',
+          text: 'The Windows installer now grants `ALL APPLICATION PACKAGES` read/execute permissions on the install folder during installs and silent auto-updates, and stale cached installers in `plexo-updater\\pending` are cleaned up after updating.'
+        },
+        {
+          kind: 'fixed',
+          title: 'Linux multi-network loopback routing & UI alignment',
+          text: 'Preserved direct loopback adapter source binding on Linux while keeping localhost proxy routing working on Windows and Linux, aligned the `Ctrl+F` search shortcut hint vertically, and added bottom breathing room in Proxy profiles.'
+        }
+      ]
+    },
+    {
       version: 'v1.1.4',
       items: [
         {

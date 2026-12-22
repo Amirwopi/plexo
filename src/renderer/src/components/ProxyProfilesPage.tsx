@@ -197,7 +197,7 @@ export function ProxyProfilesPage(): React.JSX.Element {
     setNotice(null)
   }
   return (
-    <div className="grid content-start gap-4">
+    <div className="grid content-start gap-4 pb-3">
       <header>
         <h2 className="font-semibold">Proxy profiles</h2>
         <p className="mt-1 text-sm text-muted-foreground">

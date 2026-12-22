@@ -1,9 +1,11 @@
+import { join } from 'node:path'
 import { reportFailure } from './reporting'
 import { app, dialog, type BrowserWindow } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { IpcChannels } from '../shared/ipc-channels'
 import type { UpdateState } from '../shared/types'
 import { saveSettings } from './settings'
+import { cleanupStalePendingUpdates } from './updaterCleanup'
 
 const CHECK_EVERY_MS = 4 * 60 * 60_000
 
@@ -99,6 +101,11 @@ export function startUpdater(window: () => BrowserWindow | null, autoUpdate: boo
     set({ status: state.version ? 'error' : 'idle' })
     answer('Couldn’t check for updates', 'Check your connection and try again.')
   })
+
+  if (app.isPackaged && process.platform === 'win32' && process.env.LOCALAPPDATA) {
+    const pendingDir = join(process.env.LOCALAPPDATA, 'plexo-updater', 'pending')
+    void cleanupStalePendingUpdates(pendingDir, app.getVersion()).catch(() => {})
+  }
 
   check()
   setInterval(check, CHECK_EVERY_MS)
