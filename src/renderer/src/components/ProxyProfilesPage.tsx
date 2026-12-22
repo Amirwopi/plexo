@@ -1,4 +1,4 @@
-import type { ProxyProfileInput, ProxyProfileSummary } from '@shared/types'
+import type { ProxyProfileInput, ProxyProfileSummary, ProxyProfileTestResult } from '@shared/types'
 import { useEffect, useState } from 'react'
 import { describeError } from '../utils/format'
 import { Button } from './ui/button'
@@ -7,12 +7,62 @@ import { Switch } from './ui/switch'
 
 const blank = (): ProxyProfileInput => ({ type: 'http', host: '', port: 8080, enabled: true })
 
+/**
+ * Extracts protocol, host and port when a user pastes or enters a combined proxy address
+ * (e.g. `127.0.0.1:10808`, `socks5://127.0.0.1:10808`, `[::1]:10808`) into the Host field.
+ */
+function parseHostField(raw: string): Partial<Pick<ProxyProfileInput, 'type' | 'host' | 'port'>> {
+  const trimmed = raw.trim()
+  const schemeMatch = /^(https?|socks5h?|socks4a?):\/\/(.+)$/i.exec(trimmed)
+  let type: ProxyProfileInput['type'] | undefined
+  let rest = trimmed
+  if (schemeMatch) {
+    const proto = schemeMatch[1].toLowerCase()
+    type =
+      proto === 'https'
+        ? 'https'
+        : proto.startsWith('socks5')
+          ? 'socks5'
+          : proto.startsWith('socks4')
+            ? 'socks4'
+            : 'http'
+    rest = schemeMatch[2].replace(/\/.*$/, '')
+  }
+  const bracketed = /^\[([^\]]+)\]:(\d{1,5})$/.exec(rest)
+  if (bracketed) {
+    const parsedPort = Number(bracketed[2])
+    if (Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535) {
+      return { ...(type ? { type } : {}), host: bracketed[1], port: parsedPort }
+    }
+  }
+  const colonCount = (rest.match(/:/g) ?? []).length
+  if (colonCount === 1) {
+    const [hostPart, portPart] = rest.split(':')
+    const parsedPort = Number(portPart)
+    const looksLikeHost =
+      Boolean(schemeMatch) || hostPart.includes('.') || hostPart.toLowerCase() === 'localhost'
+    if (
+      hostPart &&
+      looksLikeHost &&
+      Number.isInteger(parsedPort) &&
+      parsedPort >= 1 &&
+      parsedPort <= 65535
+    ) {
+      return { ...(type ? { type } : {}), host: hostPart, port: parsedPort }
+    }
+  }
+  return { ...(type ? { type } : {}), host: schemeMatch ? rest : raw }
+}
+
 export function ProxyProfilesPage(): React.JSX.Element {
   const [profiles, setProfiles] = useState<ProxyProfileSummary[]>([])
   const [draft, setDraft] = useState<ProxyProfileInput>(blank())
+  const [portText, setPortText] = useState('8080')
   const [auth, setAuth] = useState(false)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+  const [testingId, setTestingId] = useState<string | null>(null)
+  const [testResults, setTestResults] = useState<Record<string, ProxyProfileTestResult>>({})
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const refresh = async (): Promise<void> => {
@@ -58,17 +108,34 @@ export function ProxyProfilesPage(): React.JSX.Element {
       username: profile.username,
       enabled: profile.enabled
     })
+    setPortText(String(profile.port))
     setAuth(Boolean(profile.username || profile.hasPassword))
     setError(null)
     setNotice(null)
+  }
+  const handleHostChange = (raw: string): void => {
+    const parsed = parseHostField(raw)
+    setDraft((current) => ({ ...current, ...parsed }))
+    if (parsed.port !== undefined) setPortText(String(parsed.port))
+  }
+  const handlePortChange = (raw: string): void => {
+    setPortText(raw)
+    const parsed = raw.trim() === '' ? 0 : Number(raw)
+    field({ port: Number.isFinite(parsed) ? parsed : 0 })
   }
   const save = async (): Promise<void> => {
     setBusy(true)
     setError(null)
     setNotice(null)
     try {
+      const normalized = parseHostField(draft.host)
+      const nextDraft: ProxyProfileInput = { ...draft, ...normalized }
+      if (!nextDraft.host.trim()) {
+        setError('Enter a valid proxy host (for example, 127.0.0.1 or proxy.example.com).')
+        return
+      }
       const input: ProxyProfileInput = {
-        ...draft,
+        ...nextDraft,
         ...(auth ? {} : { username: undefined, password: '' })
       }
       if (auth && draft.password === '') delete input.password // an empty edit preserves an existing secret
@@ -76,15 +143,28 @@ export function ProxyProfilesPage(): React.JSX.Element {
       if (!result.valid) throw new Error('Proxy profile validation failed.')
       await window.plexo.saveProxyProfile(input)
       setDraft(blank())
+      setPortText('8080')
       setAuth(false)
-      setNotice(
-        'Profile saved. Validation checks configuration only; it does not test connectivity or route downloads.'
-      )
+      setNotice('Profile saved. Available for HTTP downloads and Telegram proxy fallback.')
       await refresh()
     } catch (cause) {
       setError(describeError(cause))
     } finally {
       setBusy(false)
+    }
+  }
+  const testConnection = async (id: string): Promise<void> => {
+    setTestingId(id)
+    try {
+      const result = await window.plexo.testProxyProfile(id)
+      setTestResults((current) => ({ ...current, [id]: result }))
+    } catch (cause) {
+      setTestResults((current) => ({
+        ...current,
+        [id]: { ok: false, error: describeError(cause) }
+      }))
+    } finally {
+      setTestingId((current) => (current === id ? null : current))
     }
   }
   const remove = async (id: string): Promise<void> => {
@@ -94,8 +174,14 @@ export function ProxyProfilesPage(): React.JSX.Element {
       await window.plexo.deleteProxyProfile(id)
       if (draft.id === id) {
         setDraft(blank())
+        setPortText('8080')
         setAuth(false)
       }
+      setTestResults((current) => {
+        const next = { ...current }
+        delete next[id]
+        return next
+      })
       await refresh()
     } catch (cause) {
       setError(describeError(cause))
@@ -105,6 +191,7 @@ export function ProxyProfilesPage(): React.JSX.Element {
   }
   const cancelEdit = (): void => {
     setDraft(blank())
+    setPortText('8080')
     setAuth(false)
     setError(null)
     setNotice(null)
@@ -114,8 +201,9 @@ export function ProxyProfilesPage(): React.JSX.Element {
       <header>
         <h2 className="font-semibold">Proxy profiles</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Manage saved HTTP, HTTPS, SOCKS4 and SOCKS5 proxy profiles. Validation checks fields only;
-          credentials stay encrypted in the main process and are never shown here.
+          Manage saved HTTP, HTTPS, SOCKS4 and SOCKS5 proxy profiles for HTTP downloads and
+          automatic Telegram fallback. Credentials stay encrypted in the main process and are never
+          shown here.
         </p>
       </header>
       {error && (
@@ -140,39 +228,65 @@ export function ProxyProfilesPage(): React.JSX.Element {
         ) : profiles.length === 0 ? (
           <p className="text-sm text-muted-foreground">No profiles configured.</p>
         ) : (
-          profiles.map((profile) => (
-            <article
-              key={profile.id}
-              className="flex items-center gap-3 rounded-lg border border-border p-3"
-            >
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium">{profile.name || profile.host}</p>
-                <p className="truncate font-mono text-xs text-muted-foreground">
-                  {profile.type.toUpperCase()} · {profile.host}:{profile.port}
-                  {profile.username ? ' · Authentication configured' : ''}
-                </p>
-              </div>
-              <span className="text-xs text-muted-foreground">
-                {profile.enabled ? 'Enabled' : 'Disabled'}
-              </span>
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={busy}
-                onClick={() => edit(profile)}
+          profiles.map((profile) => {
+            const testResult = testResults[profile.id]
+            return (
+              <article
+                key={profile.id}
+                className="grid gap-1.5 rounded-lg border border-border p-3"
               >
-                Edit
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={busy}
-                onClick={() => void remove(profile.id)}
-              >
-                Delete
-              </Button>
-            </article>
-          ))
+                <div className="flex items-center gap-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium">{profile.name || profile.host}</p>
+                    <p className="truncate font-mono text-xs text-muted-foreground">
+                      {profile.type.toUpperCase()} · {profile.host}:{profile.port}
+                      {profile.username ? ' · Authentication configured' : ''}
+                    </p>
+                  </div>
+                  <span className="text-xs text-muted-foreground">
+                    {profile.enabled ? 'Enabled' : 'Disabled'}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={busy || testingId !== null}
+                    onClick={() => void testConnection(profile.id)}
+                  >
+                    {testingId === profile.id ? 'Testing…' : 'Test'}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => edit(profile)}
+                  >
+                    Edit
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => void remove(profile.id)}
+                  >
+                    Delete
+                  </Button>
+                </div>
+                {testResult && (
+                  <p
+                    className={
+                      testResult.ok
+                        ? 'font-mono text-xs text-muted-foreground'
+                        : 'text-xs text-destructive'
+                    }
+                  >
+                    {testResult.ok
+                      ? `Connected (${testResult.latencyMs} ms)`
+                      : `Test failed: ${testResult.error}`}
+                  </p>
+                )}
+              </article>
+            )
+          })
         )}
       </section>
       <section
@@ -200,7 +314,8 @@ export function ProxyProfilesPage(): React.JSX.Element {
             <Input
               aria-label="Proxy host"
               value={draft.host}
-              onChange={(event) => field({ host: event.target.value })}
+              onChange={(event) => handleHostChange(event.target.value)}
+              placeholder="127.0.0.1 or proxy.example.com"
               autoComplete="off"
             />
           </label>
@@ -211,8 +326,8 @@ export function ProxyProfilesPage(): React.JSX.Element {
               type="number"
               min="1"
               max="65535"
-              value={draft.port}
-              onChange={(event) => field({ port: Number(event.target.value) })}
+              value={portText}
+              onChange={(event) => handlePortChange(event.target.value)}
             />
           </label>
         </div>

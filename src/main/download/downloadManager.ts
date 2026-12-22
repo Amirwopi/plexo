@@ -607,6 +607,32 @@ export class DownloadManager {
     return count
   }
 
+  /** Initializes the native Rust core once without regressing an already-initialized state. */
+  private ensureNativeCoreInitialization(): Promise<void> | null {
+    if (this.httpBackend !== 'rust') return null
+    const core = loadNativeCore()
+    if (!core) {
+      this.nativeInitializationState = 'not-found'
+      return null
+    }
+    if (!this.nativeReady) {
+      this.nativeInitializationState = 'initializing'
+      this.nativeReady = initializeNativeCore().then(
+        () => {
+          this.nativeInitializationState = 'initialized'
+          this.nativeInitializationError = null
+        },
+        (error: unknown) => {
+          this.nativeInitializationState = 'failed'
+          this.lastNativeError = error instanceof Error ? error.message : String(error)
+          this.nativeInitializationError = this.lastNativeError
+          throw error
+        }
+      )
+    }
+    return this.nativeReady
+  }
+
   private async configureSettings(settings: AppSettings): Promise<void> {
     const previousPreferences = this.networkPreferences
     this.networkPreferences = settings.networkPreferences ?? {}
@@ -615,28 +641,12 @@ export class DownloadManager {
     this.httpSpeedLimit = settings.slowMode
       ? (settings.slowModeSpeed ?? DEFAULT_SLOW_MODE_SPEED)
       : settings.speedLimit
-    if (this.httpBackend === 'rust') {
-      const core = loadNativeCore()
-      this.nativeInitializationState = core ? 'loaded' : 'not-found'
-      if (core) {
-        this.nativeInitializationState = 'initializing'
-        this.nativeReady ??= initializeNativeCore().then(
-          () => {
-            this.nativeInitializationState = 'initialized'
-            this.nativeInitializationError = null
-          },
-          (error: unknown) => {
-            this.nativeInitializationState = 'failed'
-            this.lastNativeError = error instanceof Error ? error.message : String(error)
-            this.nativeInitializationError = this.lastNativeError
-            throw error
-          }
-        )
-        try {
-          await this.nativeReady
-        } catch {
-          // Selection remains observable; the transfer factory applies configured fallback policy.
-        }
+    const nativeInit = this.ensureNativeCoreInitialization()
+    if (nativeInit) {
+      try {
+        await nativeInit
+      } catch {
+        // Selection remains observable; the transfer factory applies configured fallback policy.
       }
     }
     // The native engine enforces the global cap itself; per-network rates and data budgets need
@@ -913,24 +923,9 @@ export class DownloadManager {
     }
     const support = rustHttpTransferSupported(requestPayload)
     const nativeAvailable = Boolean(loadNativeCore())
-    if (this.httpBackend === 'rust') {
-      this.nativeInitializationState = nativeAvailable ? 'loaded' : 'not-found'
-    }
-    if (this.httpBackend === 'rust' && nativeAvailable) {
-      this.nativeInitializationState = 'initializing'
-      this.nativeReady ??= initializeNativeCore().then(
-        () => {
-          this.nativeInitializationState = 'initialized'
-          this.nativeInitializationError = null
-        },
-        (error: unknown) => {
-          this.nativeInitializationState = 'failed'
-          this.lastNativeError = error instanceof Error ? error.message : String(error)
-          this.nativeInitializationError = this.lastNativeError
-          throw error
-        }
-      )
-      void this.nativeReady.catch(() => undefined)
+    const nativeInit = this.ensureNativeCoreInitialization()
+    if (nativeInit) {
+      void nativeInit.catch(() => undefined)
     }
     const capabilityReasons: string[] = []
     if (!support.supported) capabilityReasons.push(support.reason ?? 'unsupported Rust request')
@@ -1899,9 +1894,15 @@ export class DownloadManager {
   ): Promise<string> {
     if (!given?.probe && !webLink(url)) throw new Error('That isn’t a link to a file')
     // A fresh link from the same site usually needs the same sign-in, so the old one carries over
-    // unless the browser sent a new one.
+    // unless the browser sent a new one. Keep using the download's resolved proxy when probing.
     const browser = given?.browser ?? runtime.requestPayload.browser
-    const probe = given?.probe ?? (await probeUrl(url, browser))
+    const enabledNetwork = runtime.state.networks.find((network) => network.enabled)
+    const probeProxy = enabledNetwork
+      ? this.proxyForRuntime(runtime, enabledNetwork.id)
+      : runtime.proxyResolution?.ok
+        ? (runtime.proxyResolution.proxy ?? undefined)
+        : undefined
+    const probe = given?.probe ?? (await probeUrl(url, browser, probeProxy))
     if (probe.kind !== 'http') throw new Error('That isn’t a link to a file')
     const { totalBytes } = runtime.state
     if ((probe.totalBytes ?? 0) !== totalBytes) {

@@ -10,6 +10,31 @@
 
   root.PlexoChangelog = [
     {
+      version: 'v1.1.4',
+      items: [
+        {
+          kind: 'new',
+          title: 'Automatic Telegram proxy fallback',
+          text: 'Telegram checks direct connectivity first and automatically falls back to enabled proxy profiles (SOCKS5, HTTP, HTTPS and SOCKS4), prioritizing previously working and Telegram-named profiles and locking the working proxy for the session.'
+        },
+        {
+          kind: 'new',
+          title: 'Proxy connectivity testing & smart host input',
+          text: 'Test saved proxy profiles directly from Settings without exposing credentials, and paste `host:port` or `scheme://host:port` endpoints straight into the Host field.'
+        },
+        {
+          kind: 'fixed',
+          title: 'Rust localhost proxy binding & proxied URL probing',
+          text: 'Fixed native Rust socket binding when routing through localhost proxies (such as `127.0.0.1:10808`) on LAN/IPv6 adapters, enabled proxy routing in `probeUrl` and relink checks, and exposed the proxy selector before probing completes.'
+        },
+        {
+          kind: 'fixed',
+          title: 'Fork releases, updater & diagnostics',
+          text: 'Pointed auto-updater and GitHub Release links to `Amirwopi/Plexo-Ultra`, fixed `Engine state` getting stuck on `Initializing` in Advanced Debug, and cleaned up failed Telegram client sessions.'
+        }
+      ]
+    },
+    {
       version: 'v1.1.3',
       items: [
         {

@@ -15,8 +15,15 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { TelegramFileSource } from '../download/telegramTransfer'
 import { TelegramFileError } from '../download/telegramTransfer'
+import { writeDebugLog } from '../debug/service'
+import { listProxyProfiles, resolveProxyProfile } from '../proxyProfiles'
+import { loadSettings, saveSettings } from '../settings'
+import { connectTelegramWithFallback, resolvedProfileToProxyConfig } from './proxyRouting'
+import { TelegramProxySocket, type TelegramSocketProxy } from './proxySocket'
 import type {
+  ResolvedProxyProfile,
   TelegramAuthState,
+  TelegramConnectionRoute,
   TelegramCredentials,
   TelegramMediaItem,
   TelegramMediaPage,
@@ -38,6 +45,13 @@ const LIST_PAGE = 50
 /** Independent connections a download may open to its file's data center, all under the one
  * login — the shape of a fast download in Telegram's own desktop client. */
 const FILE_SENDER_POOL = 8
+
+/** Fast direct reachability budget before falling back to enabled proxy profiles. */
+const DIRECT_CONNECT_TIMEOUT_MS = 4_500
+/** Budget for each proxy profile test (proxy tunnel + MTProto handshake). */
+const PROXY_CONNECT_TIMEOUT_MS = 9_000
+/** Live reconnect timeout once a route has been established. */
+const LIVE_CONNECT_TIMEOUT_MS = 12_000
 
 /** Plexo's own api credentials, replaced into release builds at build time (see
  * electron.vite.config.ts). When present, signing in needs only a phone or the QR — the api
@@ -306,6 +320,8 @@ export interface TelegramServiceApi {
   submitCode(code: string): Promise<void>
   submitPassword(password: string): Promise<void>
   logout(): Promise<void>
+  /** Notifies the service when saved proxy profiles were edited, disabled or deleted. */
+  onProxyProfilesChanged?(): void
   listMediaPage(offsetId?: number, limit?: number): Promise<TelegramMediaPage>
   mediaInfo(messageId: number): Promise<{
     fileName: string
@@ -322,6 +338,10 @@ export class TelegramService implements TelegramServiceApi {
   private phoneCodeHash?: string
   /** The live QR sign-in, so switching to the phone flow or signing out can stop its polling. */
   private qrAbort?: AbortController
+  /** Locked proxy profile id once a proxy fallback succeeds; reused for the rest of the session. */
+  private activeProxyId?: string
+  /** Current active connection route (direct or proxy), surfaced in authState (no secrets). */
+  private activeRoute?: TelegramConnectionRoute
   /** Whether the credentials in play are the user's own, not the bundled pair — what
    * `hasOwnKeys` in the state says, and what keeps them winning over the bundle. */
   private usingOwnKeys = false
@@ -336,6 +356,35 @@ export class TelegramService implements TelegramServiceApi {
 
   authState(): TelegramAuthState {
     return structuredClone(this.auth)
+  }
+
+  onProxyProfilesChanged(): void {
+    // Re-check on next connect if profiles changed while not actively connected, or verify the
+    // locked profile is still enabled/present.
+    if (!this.activeProxyId) return
+    const lockedId = this.activeProxyId
+    void resolveProxyProfile(lockedId).catch(() => {
+      if (this.activeProxyId === lockedId) {
+        this.activeProxyId = undefined
+      }
+    })
+  }
+
+  /** Cleanly tears down the active GramJS client so its update loop and auto-reconnect timers
+   * never linger in the background spamming ETIMEDOUT/TIMEOUT logs. */
+  private async closeClient(target?: TelegramClient): Promise<void> {
+    const client = target ?? this.client
+    if (!client) return
+    if (client === this.client) this.client = undefined
+    try {
+      await client.destroy()
+    } catch {
+      try {
+        await client.disconnect()
+      } catch {
+        // Best-effort teardown.
+      }
+    }
   }
 
   /** Reads the stored credentials and session and, if there is one, reconnects in the
@@ -371,30 +420,110 @@ export class TelegramService implements TelegramServiceApi {
       this.auth = {
         ...this.auth,
         signedIn: true,
-        userName: userNameOf(me)
+        userName: userNameOf(me),
+        connectionRoute: this.activeRoute
       }
     } catch {
-      // A dead session is a sign-in prompt, not an error.
-      this.client = undefined
+      // A dead or unreachable session is a sign-in prompt; destroy the client so its update loop
+      // does not keep reconnecting in the background.
+      await this.closeClient()
     }
     this.onChange?.(this.authState())
   }
 
-  private async openWithSession(session: string): Promise<TelegramClient> {
+  private async connectCandidate(
+    session: string,
+    socketProxy: TelegramSocketProxy,
+    timeoutMs: number
+  ): Promise<TelegramClient> {
     if (!this.credentials) throw new Error('Telegram credentials are missing.')
     const client = new TelegramClient(
       new StringSession(session),
       this.credentials.apiId,
       this.credentials.apiHash,
       {
-        connectionRetries: 3,
-        autoReconnect: true
+        connectionRetries: 1,
+        retryDelay: 500,
+        timeout: Math.max(3, Math.ceil(timeoutMs / 1000)),
+        autoReconnect: true,
+        networkSocket: TelegramProxySocket as never,
+        proxy: socketProxy as never
       }
     )
     client.setLogLevel(LogLevel.ERROR)
-    await client.connect()
-    this.client = client
-    return client
+    let timer: NodeJS.Timeout | undefined
+    try {
+      await Promise.race([
+        client.connect(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('Timed out connecting to Telegram.')),
+            timeoutMs
+          )
+          timer.unref?.()
+        })
+      ])
+      // Once connected, allow normal reconnect retries through this exact working route.
+      socketProxy.connectTimeoutMs = LIVE_CONNECT_TIMEOUT_MS
+      const internals = client as unknown as {
+        _connectionRetries?: number
+        _sender?: { _retries?: number; _reconnectRetries?: number }
+      }
+      internals._connectionRetries = 3
+      if (internals._sender) {
+        internals._sender._retries = 3
+        internals._sender._reconnectRetries = 5
+      }
+      return client
+    } catch (error) {
+      await this.closeClient(client)
+      throw error
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  private async openWithSession(session: string): Promise<TelegramClient> {
+    if (!this.credentials) throw new Error('Telegram credentials are missing.')
+    await this.closeClient()
+    const settings = await loadSettings().catch(() => ({ telegramProxyProfileId: undefined }))
+    const preferredProxyId = settings.telegramProxyProfileId
+
+    const result = await connectTelegramWithFallback<TelegramClient>({
+      activeProxyId: this.activeProxyId,
+      preferredProxyId,
+      listProfiles: () => listProxyProfiles(),
+      resolveProfile: (id) => resolveProxyProfile(id),
+      tryDirect: () =>
+        this.connectCandidate(
+          session,
+          { connectTimeoutMs: DIRECT_CONNECT_TIMEOUT_MS },
+          DIRECT_CONNECT_TIMEOUT_MS + 1_500
+        ),
+      tryProxy: (profile: ResolvedProxyProfile) =>
+        this.connectCandidate(
+          session,
+          {
+            proxy: resolvedProfileToProxyConfig(profile),
+            connectTimeoutMs: PROXY_CONNECT_TIMEOUT_MS
+          },
+          PROXY_CONNECT_TIMEOUT_MS + 2_000
+        ),
+      onLog: (level, message) => {
+        writeDebugLog({ level, scope: 'telegram', message })
+      }
+    })
+
+    this.client = result.client
+    this.activeRoute = result.route
+    this.activeProxyId = result.lockedProxyId
+    this.auth = { ...this.auth, connectionRoute: result.route }
+    this.onChange?.(this.authState())
+
+    if (result.lockedProxyId && result.lockedProxyId !== preferredProxyId) {
+      void saveSettings({ telegramProxyProfileId: result.lockedProxyId }).catch(() => {})
+    }
+    return result.client
   }
 
   /** Connects and sends the login code. A release build has Plexo's own credentials bundled,
@@ -431,7 +560,8 @@ export class TelegramService implements TelegramServiceApi {
         bundled: BUNDLED_CREDENTIALS !== undefined,
         hasOwnKeys: this.usingOwnKeys,
         apiId,
-        phone
+        phone,
+        connectionRoute: this.activeRoute
       }
       this.onChange?.(this.authState())
     } catch (error) {
@@ -462,7 +592,20 @@ export class TelegramService implements TelegramServiceApi {
     this.credentials = credentials
     const abort = new AbortController()
     this.qrAbort = abort
-    const client = await this.openWithSession('')
+    let client: TelegramClient
+    try {
+      client = await this.openWithSession('')
+    } catch (error) {
+      if (abort.signal.aborted) return
+      reportFailure('telegram', error)
+      this.auth = { ...this.auth, awaitingQr: false, error: describeError(error) }
+      this.onChange?.(this.authState())
+      return
+    }
+    if (abort.signal.aborted) {
+      await this.closeClient(client)
+      return
+    }
     const pushQr = async (token: Buffer): Promise<void> => {
       const dataUrl = await QRCode.toDataURL(`tg://login?token=${token.toString('base64url')}`, {
         margin: 1,
@@ -477,6 +620,7 @@ export class TelegramService implements TelegramServiceApi {
         bundled: BUNDLED_CREDENTIALS !== undefined,
         hasOwnKeys: this.usingOwnKeys,
         apiId: credentials.apiId,
+        connectionRoute: this.activeRoute,
         error: undefined
       }
       this.onChange?.(this.authState())
@@ -488,7 +632,8 @@ export class TelegramService implements TelegramServiceApi {
       awaitingQr: true,
       bundled: BUNDLED_CREDENTIALS !== undefined,
       hasOwnKeys: this.usingOwnKeys,
-      apiId: credentials.apiId
+      apiId: credentials.apiId,
+      connectionRoute: this.activeRoute
     }
     this.onChange?.(this.authState())
     try {
@@ -601,6 +746,7 @@ export class TelegramService implements TelegramServiceApi {
       apiId: credentials.apiId,
       phone: credentials.phone,
       userName,
+      connectionRoute: this.activeRoute,
       error: undefined
     }
     await saveStore({
@@ -619,12 +765,7 @@ export class TelegramService implements TelegramServiceApi {
     } catch {
       // Logging out server-side is best-effort; the local session goes regardless.
     }
-    try {
-      await this.client?.disconnect()
-    } catch {
-      // Same.
-    }
-    this.client = undefined
+    await this.closeClient()
     this.phoneCodeHash = undefined
     // The api registration isn't the account — the session was. Keeping it lets the next
     // sign-in lead with the QR instead of the api form.
@@ -919,12 +1060,7 @@ export class TelegramService implements TelegramServiceApi {
    * dead session is cleared so a relaunch doesn't reconnect (and fail) every time. */
   private async authLoss(): Promise<void> {
     this.qrAbort?.abort()
-    try {
-      await this.client?.disconnect()
-    } catch {
-      // Same.
-    }
-    this.client = undefined
+    await this.closeClient()
     this.phoneCodeHash = undefined
     const credentials = this.credentials
     this.auth = {

@@ -11,9 +11,11 @@ import type {
   HttpBackendDiagnostics,
   NetworkInterfaceInfo,
   PendingLink,
+  ProbeProxySelection,
   ProbeResult,
   ProxyProfileInput,
   ProxyProfileSummary,
+  ProxyProfileTestResult,
   StartDownloadRequest,
   TelegramAuthState,
   TelegramCredentials,
@@ -40,7 +42,8 @@ export interface IpcContract {
   saveProxyProfile: { args: [profile: ProxyProfileInput]; result: ProxyProfileSummary }
   deleteProxyProfile: { args: [id: string]; result: void }
   validateProxyProfile: { args: [profile: ProxyProfileInput]; result: { valid: true } }
-  probeUrl: { args: [url: string]; result: ProbeResult }
+  testProxyProfile: { args: [id: string]; result: ProxyProfileTestResult }
+  probeUrl: { args: [url: string, proxySelection?: ProbeProxySelection]; result: ProbeResult }
   chooseDestinationFolder: { args: [defaultPath: string]; result: string | null }
   /** A .torrent or .nzb file to download from, picked in the OS's dialog. */
   chooseDownloadFile: { args: []; result: string | null }

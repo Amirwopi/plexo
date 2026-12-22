@@ -201,7 +201,7 @@ impl BoundConnector {
             });
         }
         if let Some(proxy) = &self.proxy {
-            let tcp = self.connect_tcp(&proxy.host, proxy.port).await?;
+            let tcp = self.connect_tcp_proxy(&proxy.host, proxy.port).await?;
             match proxy.kind {
                 ProxyKind::Http => {
                     let mut stream = tcp;
@@ -231,8 +231,37 @@ impl BoundConnector {
         }
     }
 
+    async fn connect_tcp_proxy(&self, host: &str, port: u16) -> Result<TcpStream, ConnectFailure> {
+        let bare = host.trim_start_matches('[').trim_end_matches(']');
+        let proxy_is_loopback = bare.eq_ignore_ascii_case("localhost")
+            || bare
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        let family = if proxy_is_loopback {
+            // Keep family filter only when a loopback source address (e.g. e2e virtual adapter)
+            // is also loopback; a LAN source address's family must not block a 127.0.0.1/::1 proxy.
+            self.options
+                .local_address
+                .filter(|local| local.is_loopback())
+                .map(|local| IpFamily::of(&local))
+        } else {
+            self.options.family
+        };
+        self.connect_tcp_with_family(host, port, family).await
+    }
+
     async fn connect_tcp(&self, host: &str, port: u16) -> Result<TcpStream, ConnectFailure> {
-        let addresses = resolve_host(host, port, self.options.family, self.options.timeout)
+        self.connect_tcp_with_family(host, port, self.options.family)
+            .await
+    }
+
+    async fn connect_tcp_with_family(
+        &self,
+        host: &str,
+        port: u16,
+        family: Option<IpFamily>,
+    ) -> Result<TcpStream, ConnectFailure> {
+        let addresses = resolve_host(host, port, family, self.options.timeout)
             .await
             .map_err(ConnectFailure::network)?;
         let mut last_error: Option<NetworkError> = None;

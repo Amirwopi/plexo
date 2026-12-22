@@ -1,7 +1,7 @@
 appId: com.plexo.app
 productName: Plexo
 # Shown in Windows file properties.
-copyright: Copyright © 2026 Anmol Kapil
+copyright: Copyright © 2026 Anmol Kapil, Amirwopi
 afterPack: scripts/check-torrent-package.mjs
 directories:
   buildResources: build
@@ -76,5 +76,5 @@ npmRebuild: false
 # workflow uploads them, with the latest*.yml files the updater reads.
 publish:
   provider: github
-  owner: anmolkapil
-  repo: plexo
+  owner: Amirwopi
+  repo: Plexo-Ultra

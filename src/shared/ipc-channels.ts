@@ -10,6 +10,7 @@ export const IpcChannels = {
   saveProxyProfile: 'proxy-profiles:save',
   deleteProxyProfile: 'proxy-profiles:delete',
   validateProxyProfile: 'proxy-profiles:validate',
+  testProxyProfile: 'proxy-profiles:test',
   chooseDestinationFolder: 'dialog:choose-destination-folder',
   chooseDownloadFile: 'dialog:choose-download-file',
   readClipboardText: 'clipboard:read-text',

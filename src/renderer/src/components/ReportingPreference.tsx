@@ -1,6 +1,5 @@
 import {
   Check,
-  Coffee,
   FolderTree,
   HardDrive,
   Heart,
@@ -142,14 +141,13 @@ const NEW_IN_1_0 = [
 ]
 
 const SUPPORT_LINKS = [
-  { icon: Star, label: 'Star on GitHub', href: 'https://github.com/anmolkapil/plexo' },
-  { icon: Heart, label: 'Sponsor', href: 'https://github.com/sponsors/anmolkapil' },
-  { icon: Coffee, label: 'Buy me a coffee', href: 'https://ko-fi.com/I5Q128RXSP' },
+  { icon: Star, label: 'Star on GitHub', href: 'https://github.com/Amirwopi/Plexo-Ultra' },
   {
     icon: MessageCircle,
-    label: 'Share ideas',
-    href: 'https://github.com/anmolkapil/plexo/discussions'
-  }
+    label: 'Report an issue',
+    href: 'https://github.com/Amirwopi/Plexo-Ultra/issues'
+  },
+  { icon: Heart, label: 'Upstream Plexo', href: 'https://github.com/anmolkapil/plexo' }
 ]
 
 const PAGE_TITLES = ['Welcome to Plexo 1.0', 'Help make Plexo better', 'Thank you ❤️']

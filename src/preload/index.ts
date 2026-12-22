@@ -15,6 +15,7 @@ import type {
   InitialState,
   MagnetCheckStatus,
   NetworkInterfaceInfo,
+  ProbeProxySelection,
   ProxyProfileInput,
   TelegramAuthState,
   TelegramCredentials,
@@ -53,7 +54,9 @@ const plexoApi = {
   saveProxyProfile: (profile: ProxyProfileInput) => invoke('saveProxyProfile', profile),
   deleteProxyProfile: (id: string) => invoke('deleteProxyProfile', id),
   validateProxyProfile: (profile: ProxyProfileInput) => invoke('validateProxyProfile', profile),
-  probeUrl: (url: string) => invoke('probeUrl', url),
+  testProxyProfile: (id: string) => invoke('testProxyProfile', id),
+  probeUrl: (url: string, proxySelection?: ProbeProxySelection) =>
+    invoke('probeUrl', url, proxySelection),
   chooseDestinationFolder: (defaultPath: string) => invoke('chooseDestinationFolder', defaultPath),
   chooseDownloadFile: () => invoke('chooseDownloadFile'),
   /** Where a file dropped on the window is on disk ('' for one that isn't a file). */

@@ -1792,3 +1792,30 @@ async fn engine_downloads_through_socks5_proxy_network_with_auth() {
     }));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn engine_loopback_proxy_works_when_network_has_lan_source_address() {
+    let dir = temp_dir("engine-loopback-proxy-lan-source");
+    let data = sample_data(64_000, 29);
+    let expected = sha256_hex(&data);
+    let origin_port = start_file_origin(data).await;
+    let (proxy_port, recorder) = start_socks5_proxy(None, Socks5Mode::Forward, 1).await;
+    let staging = dir.join("file.part");
+    let mut request = base_request(
+        &format!("http://127.0.0.1:{origin_port}/file.bin"),
+        &staging,
+    );
+    let mut net = proxy_network(ProxyKind::Socks5, "127.0.0.1", proxy_port, None, None);
+    // Simulate a real Windows/Linux adapter whose local address is a LAN/IPv6 address while
+    // routing through a mixed local proxy on 127.0.0.1:10808.
+    net.local_address = Some("2001:db8::10".into());
+    net.family = Some(plexo_network::IpFamily::V6);
+    request.networks = vec![net];
+    let (result, snapshot) = run_to_end(request).await;
+    let result = result.unwrap();
+    assert_eq!(result.bytes, 64_000);
+    assert_eq!(snapshot.status, "completed");
+    assert_eq!(sha256_hex(&std::fs::read(&staging).unwrap()), expected);
+    assert!(!recorder.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}

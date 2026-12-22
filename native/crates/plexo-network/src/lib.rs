@@ -177,10 +177,18 @@ pub async fn connect_bound(
     remote: SocketAddr,
     options: &ConnectOptions,
 ) -> Result<TcpStream, NetworkError> {
+    let loopback = remote.ip().is_loopback();
     if let Some(device) = options.interface.as_deref() {
         validate_interface_name(device)?;
     }
-    if let Some(local) = options.local_address {
+    // Loopback destinations (e.g. a local proxy on 127.0.0.1 / ::1) never leave the host.
+    // Binding a non-loopback LAN source address before connecting to loopback fails on Windows
+    // and Linux (WSAEADDRNOTAVAIL / EINVAL), while a loopback source address (e.g. 127.0.0.2 in
+    // tests) stays bound when its family matches so virtual loopback networks remain distinct.
+    let bind_local = options.local_address.filter(|local| {
+        !loopback || (local.is_loopback() && IpFamily::of(local) == IpFamily::of(&remote.ip()))
+    });
+    if let Some(local) = bind_local {
         if IpFamily::of(&local) != IpFamily::of(&remote.ip()) {
             return Err(NetworkError::new(
                 NetworkErrorCode::NoCompatibleRoute,
@@ -218,7 +226,6 @@ pub async fn connect_bound(
         )
     })?;
 
-    let loopback = remote.ip().is_loopback();
     if let Some(device) = options.interface.as_deref()
         && !loopback
     {
@@ -228,7 +235,7 @@ pub async fn connect_bound(
             options.family.unwrap_or(IpFamily::of(&remote.ip())),
         )?;
     }
-    if let Some(local) = options.local_address {
+    if let Some(local) = bind_local {
         let bind_addr = SockAddr::from(SocketAddr::new(local, 0));
         socket.bind(&bind_addr).map_err(|error| {
             NetworkError::new(
@@ -514,5 +521,30 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[tokio::test]
+    async fn loopback_proxy_skips_non_loopback_source_bind() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // A real LAN adapter carries a non-loopback local_address (e.g. 192.0.2.10 or IPv6);
+        // connecting to a local proxy on 127.0.0.1 must not try to bind that LAN source IP.
+        let lan_v4 = ConnectOptions {
+            interface: Some("Wi-Fi".into()),
+            local_address: Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10))),
+            family: Some(IpFamily::V4),
+            timeout: Duration::from_secs(2),
+        };
+        let stream = connect_bound(addr, &lan_v4).await.unwrap();
+        drop(stream);
+
+        let lan_v6 = ConnectOptions {
+            interface: Some("Wi-Fi".into()),
+            local_address: Some(IpAddr::V6("2001:db8::1".parse().unwrap())),
+            family: Some(IpFamily::V6),
+            timeout: Duration::from_secs(2),
+        };
+        let stream = connect_bound(addr, &lan_v6).await.unwrap();
+        drop(stream);
     }
 }

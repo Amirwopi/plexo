@@ -234,6 +234,10 @@ export interface TelegramCredentials {
  * (`bundled`), in which case the api form becomes an advanced fallback. The api_hash itself
  * never crosses to the window: it's the bundled secret in release builds, and the user's own
  * is a stored secret either way. */
+/** How Telegram is currently routed (never carries credentials). */
+export type TelegramConnectionRoute =
+  { mode: 'direct' } | { mode: 'proxy'; profileId: string; label: string }
+
 export interface TelegramAuthState {
   signedIn: boolean
   /** The release build ships Plexo's own credentials: sign in with a phone (or the QR) alone. */
@@ -252,6 +256,8 @@ export interface TelegramAuthState {
   qrDataUrl?: string
   /** The signed-in account's name, as Telegram reports it. */
   userName?: string
+  /** Active transport route (direct or proxy profile) once connected. */
+  connectionRoute?: TelegramConnectionRoute
   error?: string
 }
 
@@ -524,6 +530,9 @@ export interface ProxyProfileSummary {
   updatedAt: number
 }
 
+/** Result of a main-process connectivity test for a saved proxy profile (no secrets). */
+export type ProxyProfileTestResult = { ok: true; latencyMs: number } | { ok: false; error: string }
+
 /** Input used by Settings CRUD. A password is never returned by profile listing or retrieval. */
 export interface ProxyProfileInput {
   id?: string
@@ -723,6 +732,12 @@ interface StartDownloadRequestBase {
   etag: string | null
   lastModified: string | null
 }
+
+/** Proxy routing option when probing an HTTP(S) URL. */
+export type ProbeProxySelection =
+  | { mode: 'direct' }
+  | { mode: 'proxy'; profileId: string }
+  | { mode: 'network'; interfaceId?: string }
 
 export interface StartHttpDownloadRequest extends StartDownloadRequestBase {
   kind: 'http'

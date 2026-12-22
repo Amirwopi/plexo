@@ -54,8 +54,8 @@ const NOISE = [
   'plexo_1.0.0_amd64.snap',
   'plexo-unknown-package.bin'
 ]
-const BASE = 'https://github.com/anmolkapil/plexo/releases/download/v1.0.0/'
-const RELEASE_NOTES = 'https://github.com/anmolkapil/plexo/releases/tag/v1.0.0'
+const BASE = 'https://github.com/Amirwopi/Plexo-Ultra/releases/download/v1.0.0/'
+const RELEASE_NOTES = 'https://github.com/Amirwopi/Plexo-Ultra/releases/tag/v1.0.0'
 const release = (names: string[] = [...SHIPPED, ...NOISE]): unknown => ({
   tag_name: 'v1.0.0',
   html_url: RELEASE_NOTES,
@@ -295,7 +295,7 @@ test.describe('the download page', () => {
       await expect(dialog.locator('.walkthrough-preview')).toHaveCount(0)
       await expect(page.getByRole('link', { name: 'Previous releases' })).toHaveAttribute(
         'href',
-        'https://github.com/anmolkapil/plexo/releases'
+        'https://github.com/Amirwopi/Plexo-Ultra/releases'
       )
       await expect(page.locator('.release-badge')).toHaveCount(0)
     } finally {
@@ -328,7 +328,7 @@ test.describe('the download page', () => {
       await expect(page.locator('#primary-btn')).toHaveAttribute('href', '#downloads')
       await expect(page.locator('#panel-win .asset-link')).toHaveAttribute(
         'href',
-        'https://github.com/anmolkapil/plexo/releases/latest'
+        'https://github.com/Amirwopi/Plexo-Ultra/releases/latest'
       )
       for (const os of ['Windows', 'Linux']) {
         await page.getByRole('tab', { name: os }).click()

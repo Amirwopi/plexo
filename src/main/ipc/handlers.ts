@@ -56,7 +56,9 @@ import { NetworkMonitor } from '../network/interfaces'
 import {
   deleteProxyProfile,
   listProxyProfiles,
+  resolveProxyProfile,
   saveProxyProfile,
+  testProxyProfile,
   validateProxyProfileInput
 } from '../proxyProfiles'
 import {
@@ -131,8 +133,10 @@ function handle<K extends keyof IpcContract>(
   ) => IpcContract[K]['result'] | Promise<IpcContract[K]['result']>
 ): void {
   ipcMain.handle(IpcChannels[channel], async (event, ...args: IpcContract[K]['args']) => {
+    let authorized = false
     try {
       if (!isTrustedIpcSender(event, channel)) throw new Error('Untrusted IPC sender.')
+      authorized = true
       return await listener(event, ...args)
     } catch (error) {
       // Avoid telemetry of raw IPC errors; malformed renderer data can contain user secrets.
@@ -140,7 +144,18 @@ function handle<K extends keyof IpcContract>(
         channel === 'listProxyProfiles' ||
         channel === 'saveProxyProfile' ||
         channel === 'deleteProxyProfile' ||
-        channel === 'validateProxyProfile'
+        channel === 'validateProxyProfile' ||
+        channel === 'testProxyProfile'
+      // Expected form-validation rejections from validateProxyProfile should not pollute
+      // error logs or error reporting as IPC crashes.
+      if (authorized && channel === 'validateProxyProfile') {
+        writeDebugLog({
+          level: 'debug',
+          scope: 'ipc',
+          message: 'Proxy profile validation rejected user input'
+        })
+        throw error
+      }
       const cause = new Error(
         error instanceof Error
           ? error.message.replace(/password[^\n]*/gi, 'password [redacted]')
@@ -234,14 +249,17 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
   handle('listProxyProfiles', async () => listProxyProfiles())
   handle('saveProxyProfile', async (_event, profile) => {
     const saved = await saveProxyProfile(profile)
+    telegram.onProxyProfilesChanged?.()
     requestDebugDiagnosticsRefresh()
     return saved
   })
   handle('deleteProxyProfile', async (_event, id) => {
     await deleteProxyProfile(id)
+    telegram.onProxyProfilesChanged?.()
     requestDebugDiagnosticsRefresh()
   })
   handle('validateProxyProfile', async (_event, profile) => validateProxyProfileInput(profile))
+  handle('testProxyProfile', async (_event, id) => testProxyProfile(id))
 
   handle('updateSettings', async (_event, patch) => {
     // The one setting main also applies — before saving, so a failed write still switches the
@@ -333,7 +351,31 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
     await openNetworkSettings()
   })
 
-  handle('probeUrl', async (_event, url) => probeUrl(url))
+  handle('probeUrl', async (_event, url, proxySelection) => {
+    if (proxySelection?.mode === 'proxy') {
+      const profile = await resolveProxyProfile(proxySelection.profileId)
+      return probeUrl(url, undefined, {
+        enabled: true,
+        type: profile.type,
+        host: profile.host,
+        port: profile.port,
+        ...(profile.username ? { username: profile.username } : {}),
+        ...(profile.password !== undefined ? { password: profile.password } : {}),
+        id: profile.id,
+        ...(profile.name ? { name: profile.name } : {})
+      })
+    }
+    if (proxySelection?.mode === 'network') {
+      const settings = await loadSettings()
+      const preferences = settings.networkPreferences ?? {}
+      const candidateId =
+        proxySelection.interfaceId ??
+        (await networks.refresh()).find((iface) => !preferences[iface.id]?.off)?.id
+      const networkProxy = candidateId ? preferences[candidateId]?.proxy : undefined
+      return probeUrl(url, undefined, networkProxy?.enabled ? networkProxy : undefined)
+    }
+    return probeUrl(url)
+  })
   onMagnetCheckStatus((status) => {
     const window = getWindow()
     if (window && !window.isDestroyed())

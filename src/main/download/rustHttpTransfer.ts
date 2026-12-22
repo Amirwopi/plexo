@@ -306,11 +306,11 @@ export class RustHttpTransfer implements Transfer {
     networks: HttpTransferTarget['state']['networks']
   ): NativeNetworkConfig[] {
     const url = new URL(this.runtime.requestPayload.url)
-    // Pick a source address matching the literal target's family (or the adapter's only
-    // address). Binding the source address is what keeps loopback/e2e "networks" distinct and
-    // also lets the engine bind a specific address when device pinning is unavailable.
-    const host = url.hostname.replace(/^\[|\]$/g, '')
-    const targetFamily = host.includes(':') ? 6 : /^\d+\.\d+\.\d+\.\d+$/.test(host) ? 4 : null
+    // Pick a source address matching the literal next-hop host's family (the proxy host when a
+    // proxy is enabled, otherwise the target URL's host). Binding a non-loopback LAN source
+    // address to a loopback proxy (e.g. 127.0.0.1:10808) fails on Windows and Linux, whereas a
+    // loopback source address (e.g. 127.0.0.2 in e2e tests) stays bound to keep adapters distinct.
+    const targetHost = url.hostname.replace(/^\[|\]$/g, '')
     return networks.map((network) => {
       const matches = this.host.networks.current?.filter((item) => item.id === network.id) ?? []
       const iface = matches.length === 1 ? matches[0] : undefined
@@ -319,19 +319,33 @@ export class RustHttpTransfer implements Transfer {
           `ERR_SELECTED_INTERFACE_UNRESOLVED: selected network ${network.id} is no longer available`
         )
       }
-      const local =
-        targetFamily !== null
-          ? iface.addresses.find((address) => address.family === targetFamily)
+      const proxy = this.proxyFor(network.id)
+      const nextHop = proxy ? proxy.host.replace(/^\[|\]$/g, '') : targetHost
+      const nextHopIsLoopback =
+        nextHop.toLowerCase() === 'localhost' || nextHop.startsWith('127.') || nextHop === '::1'
+      const nextHopFamily = nextHop.includes(':')
+        ? 6
+        : /^\d+\.\d+\.\d+\.\d+$/.test(nextHop)
+          ? 4
+          : null
+      const candidate =
+        nextHopFamily !== null
+          ? iface.addresses.find((address) => address.family === nextHopFamily)
           : iface.addresses.length === 1
             ? iface.addresses[0]
             : undefined
+      const local =
+        candidate &&
+        (!nextHopIsLoopback || candidate.address.startsWith('127.') || candidate.address === '::1')
+          ? candidate
+          : undefined
       return {
         id: network.id,
         // Network ids are app identities (and can be aliases such as usb:<serial>); Rust needs
         // the operating-system device name used by its socket-binding implementation.
         interface: iface.device,
         ...(local ? { localAddress: local.address, family: local.family } : {}),
-        proxy: this.proxyFor(network.id)
+        proxy
       }
     })
   }

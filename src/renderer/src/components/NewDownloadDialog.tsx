@@ -1,4 +1,9 @@
-import type { ProbeResult, ProxyProfileSummary, UsenetServer } from '@shared/types'
+import type {
+  ProbeProxySelection,
+  ProbeResult,
+  ProxyProfileSummary,
+  UsenetServer
+} from '@shared/types'
 import { cn } from 'cn'
 import {
   AlertTriangle,
@@ -168,65 +173,27 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
       .catch(() => {})
   }, [setUrl])
 
+  const trimmedUrl = url.trim()
+  const looksLikeHttpUrl = /^https?:\/\//i.test(trimmedUrl)
+
+  const detectedIds = interfaces.map((iface) => iface.id)
+  // A network that has used up its data limit can't carry anything, so it can't be picked.
+  const isReached = (id: string): boolean => {
+    const dataLimit = networkPreferences[id]?.dataLimit
+    return dataLimit !== undefined && (usage[id] ?? 0) >= dataLimit
+  }
+  const availableIds = detectedIds.filter((id) => !isReached(id))
+  const pickedIds = availableIds.filter((id) => !deselectedInterfaceIds.includes(id))
+  const primaryNetworkId = pickedIds[0]
+  const networkProxyKey =
+    proxyChoice === 'network' && looksLikeHttpUrl && primaryNetworkId
+      ? JSON.stringify(networkPreferences[primaryNetworkId]?.proxy ?? null)
+      : ''
+
+  // Saved proxy profiles are loaded as soon as the dialog opens, so a blocked HTTP link can be
+  // probed through a saved profile before the download even starts. Only enabled profiles are
+  // offered; selection is persisted as an id, never with credentials.
   useEffect(() => {
-    const trimmed = url.trim()
-    if (!trimmed) {
-      // Resetting derived probe state when its trigger (the URL) is cleared.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setProbe({ status: 'idle' })
-      setFileNameOverride(null)
-      setSkippedFiles([])
-      return
-    }
-
-    // Checking here would go without the browser's sign-in, and could spend a single-use link.
-    const { links: stacked, shownId: shown } = useAppStore.getState()
-    const given = stacked.find((link) => link.id === shown)
-    if (given && given.url !== trimmed) dropLink(given.id, false)
-    setFileNameOverride(null)
-    setSkippedFiles([])
-    if (given?.url === trimmed && given.probe) {
-      setProbe({ status: 'ready', result: given.probe })
-      return
-    }
-
-    // Set once the link changes, cleared included: a magnet can take a while to answer, and its
-    // answer is no longer wanted then.
-    let stale = false
-    setProbe({ status: 'probing' })
-    const stopListening = window.plexo.onMagnetCheckStatus((status) => {
-      if (stale || status.link !== trimmed) return
-      setProbe((now) =>
-        now.status === 'probing' ? { status: 'probing', noPeersYet: status.noPeersYet } : now
-      )
-    })
-    const timer = setTimeout(async () => {
-      try {
-        const result = await window.plexo.probeUrl(trimmed)
-        if (stale) return
-        setProbe({ status: 'ready', result })
-      } catch (error) {
-        if (stale) return
-        setProbe({ status: 'error', message: describeError(error) })
-      }
-    }, PROBE_DEBOUNCE_MS)
-
-    return () => {
-      stale = true
-      clearTimeout(timer)
-      stopListening()
-    }
-  }, [url, dropLink])
-
-  const ready = probe.status === 'ready' ? probe.result : null
-  const torrent = ready?.kind === 'torrent' ? ready.torrent : null
-  const nzb = ready?.kind === 'nzb' ? ready.nzb : null
-  const isHttpDownload = ready?.kind === 'http'
-
-  // Saved proxy profiles are listed only once an HTTP download is ready. Only enabled profiles
-  // are offered; the selection is persisted as an id, never with credentials.
-  useEffect(() => {
-    if (!isHttpDownload) return
     let live = true
     void window.plexo.listProxyProfiles().then(
       (items) => {
@@ -244,7 +211,69 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
     return () => {
       live = false
     }
-  }, [isHttpDownload])
+  }, [])
+
+  useEffect(() => {
+    const trimmed = url.trim()
+    if (!trimmed) {
+      // Resetting derived probe state when its trigger (the URL) is cleared.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setProbe({ status: 'idle' })
+      setFileNameOverride(null)
+      setSkippedFiles([])
+      return
+    }
+
+    // Checking here would go without the browser's sign-in, and could spend a single-use link.
+    const { links: stacked, shownId: shown } = useAppStore.getState()
+    const given = stacked.find((link) => link.id === shown)
+    if (given && given.url !== trimmed) dropLink(given.id, false)
+    setFileNameOverride(null)
+    setSkippedFiles([])
+    if (given?.url === trimmed && given.probe && proxyChoice === 'network') {
+      setProbe({ status: 'ready', result: given.probe })
+      return
+    }
+
+    const proxySelection: ProbeProxySelection | undefined = /^https?:\/\//i.test(trimmed)
+      ? proxyChoice === 'direct'
+        ? { mode: 'direct' }
+        : proxyChoice === 'network'
+          ? { mode: 'network', ...(primaryNetworkId ? { interfaceId: primaryNetworkId } : {}) }
+          : { mode: 'proxy', profileId: proxyChoice }
+      : undefined
+
+    // Set once the link changes, cleared included: a magnet can take a while to answer, and its
+    // answer is no longer wanted then.
+    let stale = false
+    setProbe({ status: 'probing' })
+    const stopListening = window.plexo.onMagnetCheckStatus((status) => {
+      if (stale || status.link !== trimmed) return
+      setProbe((now) =>
+        now.status === 'probing' ? { status: 'probing', noPeersYet: status.noPeersYet } : now
+      )
+    })
+    const timer = setTimeout(async () => {
+      try {
+        const result = await window.plexo.probeUrl(trimmed, proxySelection)
+        if (stale) return
+        setProbe({ status: 'ready', result })
+      } catch (error) {
+        if (stale) return
+        setProbe({ status: 'error', message: describeError(error) })
+      }
+    }, PROBE_DEBOUNCE_MS)
+
+    return () => {
+      stale = true
+      clearTimeout(timer)
+      stopListening()
+    }
+  }, [url, dropLink, proxyChoice, primaryNetworkId, networkProxyKey])
+
+  const ready = probe.status === 'ready' ? probe.result : null
+  const torrent = ready?.kind === 'torrent' ? ready.torrent : null
+  const nzb = ready?.kind === 'nzb' ? ready.nzb : null
 
   // Asked for once an NZB turns up: no other download needs it.
   const wantsServer = nzb !== null && server === undefined
@@ -271,14 +300,6 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   const multiChunkAllowed = ready !== null && ready.supportsRanges && ready.totalBytes !== null
   const isSingleStreamOnly = ready !== null && !multiChunkAllowed
 
-  const detectedIds = interfaces.map((iface) => iface.id)
-  // A network that has used up its data limit can't carry anything, so it can't be picked.
-  const isReached = (id: string): boolean => {
-    const dataLimit = networkPreferences[id]?.dataLimit
-    return dataLimit !== undefined && (usage[id] ?? 0) >= dataLimit
-  }
-  const availableIds = detectedIds.filter((id) => !isReached(id))
-  const pickedIds = availableIds.filter((id) => !deselectedInterfaceIds.includes(id))
   // The last pick may be all used up. Then nothing is picked, rather than what was left out: a
   // network left out is often left out on purpose (a phone's metered data), so it's chosen here
   // by hand, never stood in for the one that ran out.
@@ -831,7 +852,7 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
           </div>
         )}
 
-        {ready?.kind === 'http' && (
+        {(ready?.kind === 'http' || (looksLikeHttpUrl && !torrent && !nzb)) && (
           <div className="flex items-center gap-3">
             <label className={labelClass} htmlFor="new-download-proxy">
               Proxy

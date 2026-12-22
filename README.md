@@ -1,99 +1,147 @@
-﻿<p align="center">
-  <img src="build/icon.png" width="128" alt="Plexo icon">
+<p align="center">
+  <img src="build/icon.png" width="128" alt="Plexo Ultra icon">
 </p>
 
-<h1 align="center">Plexo</h1>
+<h1 align="center">Plexo Ultra</h1>
 
 <p align="center">
-  Download files and torrents faster by combining all your internet connections.<br>
-  Plexo combines Wi-Fi, Ethernet, mobile networks, and other available connections to boost your download speeds.
+  <strong>An optimized, proxy-hardened fork of <a href="https://github.com/anmolkapil/plexo">Plexo</a></strong><br>
+  Combine multiple internet connections to download files, torrents, Usenet NZBs, and Telegram Saved Messages faster — powered by a native Rust HTTP engine, encrypted proxy profiles, automatic Telegram proxy fallback, and an Advanced Debug developer console.
 </p>
 
 <p align="center">
-  <a href="https://getplexo.app">Download</a> Â·
-  <a href="#features">Features</a> Â·
-  <a href="#troubleshooting">Troubleshooting</a> Â·
-  <a href="#how-it-works">How it works</a> Â·
+  <a href="https://github.com/Amirwopi/Plexo-Ultra/releases/latest">Download</a> ·
+  <a href="#whats-new-in-plexo-ultra">What's New in This Fork</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#proxy-support-matrix">Proxy Matrix</a> ·
+  <a href="#downloads">Install</a> ·
   <a href="#build-from-source">Build</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/anmolkapil/plexo/releases/latest"><img src="https://img.shields.io/github/v/release/anmolkapil/plexo?label=release" alt="Latest release"></a>
-  <a href="https://github.com/anmolkapil/plexo/releases"><img src="https://img.shields.io/github/downloads/anmolkapil/plexo/total" alt="Downloads"></a>
-  <a href="https://github.com/anmolkapil/plexo/actions/workflows/ci.yml"><img src="https://github.com/anmolkapil/plexo/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
-  <a href="https://getplexo.app/#downloads"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-black" alt="Windows and Linux"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/anmolkapil/plexo" alt="MIT license"></a>
+  <a href="https://github.com/Amirwopi/Plexo-Ultra/releases/latest"><img src="https://img.shields.io/github/v/release/Amirwopi/Plexo-Ultra?label=release" alt="Latest release"></a>
+  <a href="https://github.com/Amirwopi/Plexo-Ultra/releases"><img src="https://img.shields.io/github/downloads/Amirwopi/Plexo-Ultra/total" alt="Downloads"></a>
+  <a href="https://github.com/Amirwopi/Plexo-Ultra/actions/workflows/ci.yml"><img src="https://github.com/Amirwopi/Plexo-Ultra/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="#downloads"><img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20x64-black" alt="Windows x64 and Linux x64"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Amirwopi/Plexo-Ultra" alt="MIT license"></a>
 </p>
 
-<p align="center">
-  <a href="https://ko-fi.com/I5Q128RXSP"><img src="https://storage.ko-fi.com/cdn/kofi6.png" height="48" alt="Buy me a coffee on Ko-fi"></a>
-</p>
+> **Upstream attribution:** **Plexo Ultra** (`Amirwopi/Plexo-Ultra`) is a community fork derived from **[anmolkapil/plexo](https://github.com/anmolkapil/plexo)** (originally created by Anmol Kapil under the MIT License). This fork preserves the multi-network foundation while introducing a native Rust HTTP engine, end-to-end hardened proxy architecture, automatic Telegram proxy routing, an Advanced Debug console, and independent GitHub releases & auto-updates.
 
-<p align="center">
-  For anything private, email <a href="mailto:hello@getplexo.app"><strong>hello@getplexo.app</strong></a>
-</p>
+---
 
-<p align="center">
-  <a href="https://trendshift.io/repositories/240800?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-240800" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/240800/daily?language=TypeScript" alt="anmolkapil%2Fplexo | Trendshift" width="250" height="55"/></a>
-  <a href="https://trendshift.io/repositories/240800?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-240800" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/240800/daily" alt="anmolkapil%2Fplexo | Trendshift" width="250" height="55"/></a>
-  <a href="https://trendshift.io/repositories/240800?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-240800" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/240800/weekly?language=TypeScript" alt="anmolkapil%2Fplexo | Trendshift" width="250" height="55"/></a>
-</p>
+## What's New in Plexo Ultra
 
-https://github.com/user-attachments/assets/e57728f4-fb63-441f-839c-174eef954b17
+Compared to upstream Plexo (`1.0.0`), **Plexo Ultra** adds and optimizes the following capabilities:
+
+| Area                                           | Added / Optimized in Plexo Ultra                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Native Rust HTTP Engine**                    | Six-crate Rust workspace (`plexo-core`, `plexo-http`, `plexo-network`, `plexo-scheduler`, `plexo-storage`, `plexo-napi`) integrated via Node-API as the default HTTP engine on Windows x64 and Linux x64, with automatic capability fallback to TypeScript.                                                                                                                                                                                |
+| **Unified Encrypted Proxy Profiles**           | Versioned `proxy-profiles.json` database with atomic writes, OS keychain (`safeStorage`) credential sealing, main-process-only resolution, built-in **Test** connectivity checks, and smart `host:port` / `scheme://host:port` input parsing.                                                                                                                                                                                              |
+| **Hardened Proxy Protocols (Rust & TS)**       | Full support for **HTTP CONNECT**, **HTTPS proxy**, **SOCKS4/4a**, and **SOCKS5** (including RFC 1929 auth, IPv6 destinations, strict reply validation, and fixed localhost/mixed-proxy routing such as `127.0.0.1:10808` on LAN/IPv6 adapters).                                                                                                                                                                                           |
+| **Proxied URL Probing & Per-Download Routing** | Choose **Per-network settings**, **Direct (no proxy)**, or any saved **Proxy Profile** in New Download **before or after** probing. Both `probeUrl` (including `.torrent`/`.nzb` URL fetches) and relink probes honor the selected proxy.                                                                                                                                                                                                  |
+| **Automatic Telegram Proxy Fallback**          | Telegram Saved Messages checks direct connectivity first (fast timeout); when direct access fails or is blocked, it automatically tests enabled proxy profiles (prioritizing previously working and Telegram-named profiles across SOCKS5, HTTP, HTTPS, and SOCKS4), locks onto the working proxy for the entire session (QR/phone login, reconnects, and parallel download senders), and shows the active connection route in the dialog. |
+| **Advanced Debug Console (`Ctrl+Shift+D`)**    | Dedicated developer console window with live redacted main & renderer logs, scope/level filtering, search, clipboard copy, JSON snapshot export, Rust/TypeScript engine diagnostics, active download metrics, and sanitized settings/proxy inspection.                                                                                                                                                                                     |
+| **Multi-Network Reliability**                  | Retires persistently failing networks without stalling the whole download, recovers networks when they return, tolerates load balancers serving per-node ETags for identical bytes, and treats header/body timeouts as retryable connection errors.                                                                                                                                                                                        |
+| **Fork Releases & Auto-Updater**               | Automated Windows x64 and Linux x64 builds, changelogs, and `electron-updater` checks pointed directly to `Amirwopi/Plexo-Ultra`.                                                                                                                                                                                                                                                                                                          |
+
+---
 
 ## Features
 
 ### Multi-network downloads
 
-- Combine multiple internet connections for faster downloads
-- Enable or disable networks during a download
-- Rename networks and customize their colors
-- Download file chunks in parallel across connections
-- Balance chunks across connections, with faster networks handling more of the download
-- Automatically adjust parallel streams to network, server and disk performance
-- Race slow chunks on idle connections to avoid a slow finish
-- View live speeds, time remaining and per-network progress
+- Combine Wi-Fi, Ethernet, USB tethering, and additional adapters for parallel downloads
+- Enable or disable individual networks live during a download
+- Rename networks, customize colors, and pin sockets directly to each adapter (`IP_UNICAST_IF` on Windows, `SO_BINDTODEVICE` on Linux)
+- Adaptive parallel chunking across connections, with idle streams racing slow tail chunks
+- Live per-network speeds, ETA, block grid, and throughput history
 
-### Browser integration
+### Proxy management & Telegram routing
 
-- Capture downloads or send individual links to Plexo
-- Download files using your browserâ€™s authenticated session
-- Exclude websites and skip small files
+- Manage reusable **HTTP**, **HTTPS**, **SOCKS4**, and **SOCKS5** proxy profiles under **Settings -> Proxy profiles**
+- Credentials are encrypted with the OS keychain (`safeStorage`) and never sent to the renderer or written into logs
+- Test any saved proxy profile directly from Settings with live latency and error feedback
+- Override proxy routing per HTTP download (or configure per-network proxies)
+- Automatic direct-then-proxy fallback for **Telegram Saved Messages**, supporting mixed local proxies (e.g. `127.0.0.1:10808` over SOCKS5 or HTTP CONNECT) without requiring system-wide TUN/VPN mode
 
-### Download management
+### Download management & protocols
 
-- Download direct links, magnet links, `.torrent` files and Usenet NZBs
-- Select torrent files before or during a download
-- Pause and resume supported downloads across restarts
-- Automatically reconnect downloads after sleep
-- Replace expired links without losing progress
-- Queue downloads and configure concurrent downloads
-- Pause, resume, retry or remove downloads in bulk
+- Download direct HTTP(S) links, magnet links, `.torrent` files, Usenet NZBs (with backup server, repair & unpack), and Telegram Saved Messages media
+- Select individual files inside a torrent before or during a download, and inspect/add trackers
+- Pause and resume across restarts with atomic checkpoints, automatic wake-from-sleep reconnection, and link replacement for expired URLs
+- Queue ordering, concurrent download limits, global & per-network speed limits, Slow Mode, daily/weekly/monthly data limits, and time/day download schedules
+- Browser extension integration (Chrome & Firefox) to capture downloads with authenticated browser cookies/headers
 
-### Bandwidth controls
+### Diagnostics & observability
 
-- Set global and per-network speed limits
-- Switch to Slow mode for calls and streaming
-- Set daily, weekly or monthly data allowances
-- Schedule downloads by time and day
+- Open **Advanced Debug** from the title bar or via `Ctrl+Shift+D`
+- Inspect live main-process and renderer logs with automatic secret redaction
+- Monitor active HTTP engine backend (`Rust` / `TypeScript`), native binary status, active transfers, saved proxy profiles, and sanitized settings
+- Export a single redacted JSON diagnostic snapshot for bug reports
 
-### Engine, proxies and diagnostics
+---
 
-- Rust HTTP engine by default on Windows x64 and Linux x64, with the TypeScript engine as reference and capability fallback
-- Per-network HTTP, HTTPS, SOCKS4 and SOCKS5 proxies plus saved proxy profiles with keychain-sealed credentials and per-download selection
-- Advanced Debug window (`Ctrl+Shift+D`) with live redacted main/renderer logs, engine and download diagnostics, filtering and JSON export
+## Proxy Support Matrix
+
+| Transport                              | Proxy Support                              | Notes                                                                                                                                      |
+| -------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| **HTTP / HTTPS Downloads (Rust & TS)** | Full (`HTTP`, `HTTPS`, `SOCKS4`, `SOCKS5`) | Per-network proxy, per-download saved profile, or forced Direct; includes `probeUrl` and relink.                                           |
+| **Telegram (Saved Messages)**          | Full (`SOCKS5`, `HTTP`, `HTTPS`, `SOCKS4`) | Automatic check: tries direct first, then falls back to enabled proxy profiles and locks the working proxy for the session.                |
+| **Usenet (NZB / NNTP)**                | Per-network proxy                          | Uses the selected network's configured proxy (`HTTP`, `HTTPS`, `SOCKS4`, `SOCKS5`).                                                        |
+| **BitTorrent (`.torrent` / Magnet)**   | Direct peers, trackers & DHT               | Downloading a `.torrent` file over HTTP(S) during `probeUrl` supports proxy; live WebTorrent peer/tracker/DHT routing is currently direct. |
+
+---
+
+<a id="downloads"></a>
+
+## Downloads & Installation
+
+Get the latest prebuilt installers and packages from **[GitHub Releases](https://github.com/Amirwopi/Plexo-Ultra/releases/latest)**:
+
+- **Windows (x64):** Download `plexo-<version>-setup.exe` and run the installer.  
+  _If Windows SmartScreen warns "Windows protected your PC" (builds are unsigned), click **More info -> Run anyway**._
+- **Linux (x64):**
+  - **AppImage:** `chmod +x plexo-*.AppImage && ./plexo-*.AppImage` (Ubuntu 22.04+ requires FUSE 2: `sudo apt install libfuse2t64` or `libfuse2`).
+  - **Debian / Ubuntu / Mint (`.deb`):** `sudo apt install ./plexo_*.deb`
+  - **Fedora / RHEL / openSUSE (`.rpm`):** `sudo dnf install ./plexo-*.rpm`
+  - **Arch / No-FUSE (`.tar.gz`):** `tar xzf plexo-*.tar.gz` and run `./plexo`.
+
+---
+
+## How It Works
+
+Plexo Ultra splits supported HTTP(S) downloads into byte ranges and fetches chunks concurrently across all selected network adapters, dynamically balancing work toward faster links and hedging stalled tail chunks. The default **Rust HTTP engine** manages sockets, retries, proxy tunnels, and atomic checkpoints natively via Node-API, falling back cleanly to the TypeScript engine only for explicit capability gaps (such as per-network bandwidth/data accounting).
+
+For **Telegram Saved Messages**, Plexo Ultra uses a custom MTProto transport backed by its proxy tunnel layer, probing direct connectivity first and falling back seamlessly to enabled proxy profiles so both login and parallel multi-connection media downloads stay routed through a working proxy.
+
+Additional technical documentation lives in `docs/architecture/`:
+
+- [Rust Core Engine](docs/architecture/rust-core-engine.md)
+- [Network Routing & Proxy Architecture](docs/architecture/network-routing.md)
+- [Storage Engine](docs/architecture/storage-engine.md)
+
+---
 
 <a id="set-up-more-than-one-network"></a>
 
 ## Troubleshooting
 
-If your problem isn't covered here, [open an issue](https://github.com/anmolkapil/plexo/issues).
+If your problem isn't covered here, [open an issue](https://github.com/Amirwopi/Plexo-Ultra/issues).
 
 <details>
 <summary><strong>Windows says "Windows protected your PC"</strong></summary>
 <br>
 
-The installer isn't code-signed yet. Click **More info**, then **Run anyway**.
+Releases are not code-signed yet. Click **More info**, then **Run anyway**.
+
+</details>
+
+<details>
+<summary><strong>Telegram doesn't connect without VPN TUN mode</strong></summary>
+<br>
+
+Add your local or remote proxy (for example `127.0.0.1` port `10808`, SOCKS5 and/or HTTP) under **Settings -> Proxy profiles**, make sure it is **Enabled**, and click **Test** to verify reachability. When you open Telegram, Plexo Ultra checks direct connectivity first and automatically falls back to your enabled proxy profile.
 
 </details>
 
@@ -101,19 +149,7 @@ The installer isn't code-signed yet. Click **More info**, then **Run anyway**.
 <summary><strong>A second network doesn't make downloads faster</strong></summary>
 <br>
 
-Plexo adds speed only when each network reaches the internet through its own connection. Wi-Fi from your home router plus a phone tethered over USB works. Wi-Fi and Ethernet plugged into the same router doesn't: both share one connection, so the total stays the same.
-
-VPN, virtual, and isolated adapters show up in Plexo too, so check each network's latency and speed there.
-
-</details>
-
-<details>
-<summary><strong>A network doesn't appear in Plexo</strong></summary>
-<br>
-
-Plexo can use any connection your operating system shows as a network adapter.
-
-- **Phone on Windows**: install your phone maker's driver if the phone doesn't appear in Network Settings
+Combining networks adds bandwidth only when each adapter has its own upstream internet path (for example home Wi-Fi + phone USB tethering). Wi-Fi and Ethernet plugged into the same router share one uplink.
 
 </details>
 
@@ -121,9 +157,7 @@ Plexo can use any connection your operating system shows as a network adapter.
 <summary><strong>Windows uses only one network</strong></summary>
 <br>
 
-If Windows turns Wi-Fi off when Ethernet is plugged in, open the Group Policy Editor (`gpedit.msc`), go to _Computer Configuration_ â€º _Administrative Templates_ â€º _Network_ â€º _Windows Connection Manager_, and set **Minimize the number of simultaneous connections to the Internet or a Windows domain** to **Disabled**.
-
-If both stay connected but one sits idle in Plexo, Windows may be sending its traffic out the other network. Add your setup to [#65](https://github.com/anmolkapil/plexo/issues/65).
+If Windows disconnects Wi-Fi when Ethernet is plugged in, open Group Policy Editor (`gpedit.msc`), navigate to _Computer Configuration -> Administrative Templates -> Network -> Windows Connection Manager_, and set **Minimize the number of simultaneous connections to the Internet or a Windows domain** to **Disabled**.
 
 </details>
 
@@ -139,53 +173,54 @@ Pause the download, then resume it.
 <summary><strong>Downloads to a hard drive are slow</strong></summary>
 <br>
 
-Leave **Streams** on **Auto** in **New download**. Auto lowers the streams when the disk can't keep up; a fixed number doesn't.
+Keep **Streams** on **Auto** in **New download**. Auto scales streams down when disk writes become the bottleneck.
 
 </details>
 
-## How it works
+---
 
-Plexo downloads different parts of the same file through each internet connection you select, then assembles them on disk.
+## Build from Source
 
-For direct downloads, Plexo uses HTTP range requests to fetch chunks in parallel. Streams take new chunks from a shared queue as they finish, so faster connections handle more of the file. Plexo adjusts stream counts to network, server and disk performance. Near the end, idle streams can race slow chunks; the first to finish wins. Servers without range support use a single stream.
+Prerequisites:
 
-For torrents, Plexo distributes peer connections across your selected networks. New peers connect through the network with the fewest peers.
-
-For Usenet NZBs, Plexo shares your news server account's connections evenly across your selected networks. Each article is decoded and written straight to its place in its file; articles the server no longer has are left as gaps. Plexo doesn't repair or unpack downloads.
-
-Each network needs its own internet connection to add bandwidth. Plexo combines connections for its own downloads and requires no VPN or virtual network adapter.
-
-## Build from source
-
-You need Node.js 22.13 or later and pnpm 10 or later.
+- **Node.js** 22.13+
+- **pnpm** 10+
+- **Rust** stable toolchain (`cargo` / `rustc`) for building the native HTTP engine (`native/`)
 
 ```bash
-git clone https://github.com/anmolkapil/plexo.git
-cd plexo
+git clone https://github.com/Amirwopi/Plexo-Ultra.git
+cd Plexo-Ultra
 pnpm install --frozen-lockfile
+pnpm run native:build
 pnpm dev
 ```
 
-| Command                | What it does                                                  |
-| ---------------------- | ------------------------------------------------------------- |
-| `pnpm test:unit`       | Proxy, debug, filename and Rust adapter unit tests            |
-| `pnpm test:e2e:smoke`  | Playwright smoke tests                                        |
-| `pnpm test:e2e`        | The full end-to-end suite                                     |
-| `pnpm build:win`       | Creates the Windows installer in `dist/`                      |
-| `pnpm build:unpack`    | Creates an unpacked app for the current platform in `dist/`   |
-| `pnpm build:linux`     | Creates AppImage, `.deb`, `.rpm` and `.tar.gz` in `dist/`     |
-| `pnpm build:extension` | Builds the Chrome and Firefox extensions in `extension/dist/` |
+| Command                                            | What it does                                                                                          |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `pnpm run native:build`                            | Compiles the Rust Node-API module into `resources/native/`                                            |
+| `pnpm run test:unit`                               | Runs proxy profile, proxy tunnel, Telegram fallback, debug log, filename, and Rust adapter unit tests |
+| `cargo test --workspace --locked` _(in `native/`)_ | Runs the Rust workspace unit and proxy protocol integration tests                                     |
+| `pnpm run typecheck`                               | Typechecks main, renderer, e2e, and browser extension targets                                         |
+| `pnpm run lint`                                    | Runs ESLint across the repository                                                                     |
+| `pnpm run test:e2e:smoke`                          | Runs Playwright end-to-end smoke tests                                                                |
+| `pnpm run build:win`                               | Builds the Windows x64 NSIS installer in `dist/`                                                      |
+| `pnpm run build:linux`                             | Builds Linux x64 AppImage, `.deb`, `.rpm`, and `.tar.gz` packages in `dist/`                          |
+| `pnpm run build:unpack`                            | Builds an unpacked app for the current platform in `dist/`                                            |
+| `pnpm run build:extension`                         | Builds the Chrome and Firefox browser extensions in `extension/dist/`                                 |
 
-Run platform packaging commands on the corresponding operating system. Local builds are unsigned unless signing credentials are configured. [CONTRIBUTING.md](CONTRIBUTING.md) covers packaging requirements, extension setup and testing.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for packaging details, extension setup, and testing instructions.
+
+---
 
 ## Contributing
 
-Start with [open issues](https://github.com/anmolkapil/plexo/issues), or contribute a reproducible bug report, a fix, network compatibility testing or documentation improvements.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, required checks and pull request guidance. For a substantial feature, [open an issue](https://github.com/anmolkapil/plexo/issues/new) to discuss the approach before implementing it.
+Bug reports, pull requests, proxy/network compatibility tests, and documentation improvements are welcome — start by opening an issue on **[Amirwopi/Plexo-Ultra/issues](https://github.com/Amirwopi/Plexo-Ultra/issues)** and reading [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Acknowledgements
 
+- Original project & core design: **[Plexo](https://github.com/anmolkapil/plexo)** by **Anmol Kapil**
+- Built with Electron, React, TypeScript, Rust, Tokio, Hyper, GramJS, and WebTorrent
+
 ## License
 
-[MIT](LICENSE), copyright 2026 Anmol Kapil.
+[MIT](LICENSE) — original copyright © 2026 Anmol Kapil; fork modifications and optimizations © 2026 Amirwopi.

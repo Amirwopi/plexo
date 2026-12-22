@@ -1,11 +1,15 @@
 {
   "name": "plexo",
-  "version": "1.1.3",
-  "description": "Speed up downloads by combining multiple network connections in parallel",
+  "version": "1.1.4",
+  "description": "Plexo Ultra — Forked & optimized multi-network download manager with native Rust HTTP engine, hardened proxy profiles, automatic Telegram proxy fallback, and Advanced Debug console.",
   "main": "./out/main/index.js",
-  "author": "Anmol Kapil",
+  "author": "Amirwopi (forked from Anmol Kapil)",
   "packageManager": "pnpm@10.33.4",
-  "homepage": "https://github.com/anmolkapil/plexo",
+  "homepage": "https://github.com/Amirwopi/Plexo-Ultra",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Amirwopi/Plexo-Ultra.git"
+  },
   "scripts": {
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -27,9 +31,10 @@
     "test:rust-adapter": "node scripts/test-rust-adapter.mjs",
     "test:proxy-profiles": "node --experimental-strip-types --test scripts/test-proxy-profiles.mjs scripts/test-proxy-ipc.mjs",
     "test:proxy-tunnel": "node --experimental-strip-types --test scripts/test-proxy-tunnel.mjs",
+    "test:telegram-proxy": "node --experimental-strip-types --test scripts/test-telegram-proxy.mjs",
     "test:debug-log": "node --experimental-strip-types --test scripts/test-debug-log.mjs",
     "test:content-disposition": "node --experimental-strip-types --test scripts/contentDisposition.test.mts",
-    "test:unit": "pnpm run test:proxy-profiles && pnpm run test:proxy-tunnel && pnpm run test:debug-log && pnpm run test:content-disposition && pnpm run test:rust-adapter",
+    "test:unit": "pnpm run test:proxy-profiles && pnpm run test:proxy-tunnel && pnpm run test:telegram-proxy && pnpm run test:debug-log && pnpm run test:content-disposition && pnpm run test:rust-adapter",
     "postinstall": "patch-package && install-electron && electron-builder install-app-deps",
     "build:unpack": "pnpm run build && electron-builder --dir",
     "build:win": "pnpm run build && pnpm run native:build && electron-builder --win --x64",

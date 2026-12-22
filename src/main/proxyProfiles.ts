@@ -4,11 +4,14 @@ import { chmod, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, safeStorage } from 'electron'
 import type {
+  ProxyConfig,
   ProxyProfileInput,
   ProxyProfileSummary,
+  ProxyProfileTestResult,
   ProxyType,
   ResolvedProxyProfile
 } from '../shared/types'
+import { createProxyConnection } from './network/proxyTunnel'
 
 interface StoredProfile extends ProxyProfileSummary {
   encryptedPassword?: string
@@ -423,11 +426,14 @@ export async function deleteProxyProfile(id: unknown): Promise<void> {
   })
 }
 /** Main-process only. Never return this object through renderer IPC. */
-export async function resolveProxyProfile(id: unknown): Promise<ResolvedProxyProfile> {
+export async function resolveProxyProfile(
+  id: unknown,
+  options?: { allowDisabled?: boolean }
+): Promise<ResolvedProxyProfile> {
   if (typeof id !== 'string' || !UUID.test(id)) throw new Error('Invalid proxy profile ID.')
   const profile = (await readDatabase()).profiles.find((item) => item.id === id)
   if (!profile) throw new Error('Proxy profile was not found.')
-  if (!profile.enabled) throw new Error('Proxy profile is disabled.')
+  if (!options?.allowDisabled && !profile.enabled) throw new Error('Proxy profile is disabled.')
   if (!profile.encryptedPassword) return safeSummary(profile)
   requireSecureStorage()
   try {
@@ -436,5 +442,65 @@ export async function resolveProxyProfile(id: unknown): Promise<ResolvedProxyPro
     return { ...safeSummary(profile), password }
   } catch {
     throw new Error('Saved proxy credentials could not be decrypted. Re-enter the password.')
+  }
+}
+
+const TEST_TARGET_HOST = '149.154.167.91'
+const TEST_TARGET_PORT = 443
+const TEST_TIMEOUT_MS = 8_000
+
+/** Tests whether a saved proxy profile completes a real tunnel handshake to Telegram DC4.
+ * Runs strictly in the main process so decrypted credentials never cross IPC or appear in results. */
+export async function testProxyProfile(id: unknown): Promise<ProxyProfileTestResult> {
+  const startedAt = Date.now()
+  let resolved: ResolvedProxyProfile
+  try {
+    resolved = await resolveProxyProfile(id, { allowDisabled: true })
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : 'Invalid proxy profile.' }
+  }
+  const proxy: ProxyConfig = {
+    enabled: true,
+    type: resolved.type,
+    host: resolved.host,
+    port: resolved.port,
+    ...(resolved.username ? { username: resolved.username } : {}),
+    ...(resolved.password !== undefined ? { password: resolved.password } : {}),
+    id: resolved.id,
+    ...(resolved.name ? { name: resolved.name } : {})
+  }
+  const abort = new AbortController()
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    abort.abort()
+  }, TEST_TIMEOUT_MS)
+  timer.unref?.()
+  try {
+    const socket = await createProxyConnection(
+      undefined,
+      TEST_TARGET_HOST,
+      TEST_TARGET_PORT,
+      false,
+      proxy,
+      undefined,
+      abort.signal
+    )
+    socket.destroy()
+    return { ok: true, latencyMs: Math.max(1, Date.now() - startedAt) }
+  } catch (error) {
+    if (timedOut) {
+      return {
+        ok: false,
+        error: `Timed out connecting through ${resolved.type.toUpperCase()} ${resolved.host}:${resolved.port}`
+      }
+    }
+    const raw = error instanceof Error ? error.message : String(error)
+    return {
+      ok: false,
+      error: raw.replace(/password[^\n]*/gi, 'password [redacted]')
+    }
+  } finally {
+    clearTimeout(timer)
   }
 }

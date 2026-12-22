@@ -2,7 +2,7 @@
 ;(function () {
   'use strict'
   const $ = (id) => document.getElementById(id)
-  const repo = 'https://github.com/anmolkapil/plexo'
+  const repo = 'https://github.com/Amirwopi/Plexo-Ultra'
   const latestReleaseURL = repo + '/releases/latest'
   const labels = { win: 'Windows', linux: 'Linux' }
   const sectionIds = ['features', 'downloads', 'faq', 'support']
@@ -162,7 +162,7 @@
       const url = new URL(value)
       return url.protocol === 'https:' &&
         url.hostname === 'github.com' &&
-        url.pathname.startsWith('/anmolkapil/plexo/releases/')
+        url.pathname.startsWith('/Amirwopi/Plexo-Ultra/releases/')
         ? url.href
         : null
     } catch {
@@ -435,7 +435,7 @@
     const timeout = setTimeout(() => controller.abort(), 9000)
     try {
       const [response, env] = await Promise.all([
-        fetch('https://api.github.com/repos/anmolkapil/plexo/releases/latest', {
+        fetch('https://api.github.com/repos/Amirwopi/Plexo-Ultra/releases/latest', {
           signal: controller.signal
         }),
         environment()

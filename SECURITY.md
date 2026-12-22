@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please don't open a public issue for a security problem. Report it privately through GitHub instead: open the [Security tab](https://github.com/anmolkapil/plexo/security) and click **Report a vulnerability**. Only the maintainer can see the report.
+Please don't open a public issue for a security problem. Report it privately through GitHub instead: open the [Security tab](https://github.com/Amirwopi/Plexo-Ultra/security) and click **Report a vulnerability**. Only the maintainer can see the report.
 
 A useful report includes:
 

@@ -1,12 +1,12 @@
-﻿# Contributing to Plexo
+# Contributing to Plexo
 
 Thanks for taking a look at Plexo. It's a small project, so the process is intentionally lightweight.
 
 ## Setup
 
 ```bash
-git clone https://github.com/anmolkapil/plexo.git
-cd plexo
+git clone https://github.com/Amirwopi/Plexo-Ultra.git
+cd Plexo-Ultra
 pnpm install --frozen-lockfile
 pnpm dev
 ```

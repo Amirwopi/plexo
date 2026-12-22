@@ -7,7 +7,7 @@ const scenario = JSON.parse(process.env.PAGE_SCENARIO)
 
 app.whenReady().then(async () => {
   session.defaultSession.protocol.handle('https', (request) => {
-    if (request.url === 'https://api.github.com/repos/anmolkapil/plexo/releases/latest') {
+    if (request.url === 'https://api.github.com/repos/Amirwopi/Plexo-Ultra/releases/latest') {
       return scenario.apiStatus === 200
         ? Response.json(scenario.release)
         : new Response('', { status: scenario.apiStatus })

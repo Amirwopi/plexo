@@ -78,6 +78,13 @@ function TelegramPanel({ onDone }: { onDone: () => void }): React.JSX.Element {
           Plexo is an unofficial Telegram client: signing in grants it full access to your account,
           though it reads nothing but Saved Messages.
         </p>
+        {auth?.connectionRoute && (
+          <p className="mt-1.5 font-mono text-[11px] text-muted-foreground">
+            {auth.connectionRoute.mode === 'proxy'
+              ? `Connection: Proxy · ${auth.connectionRoute.label}`
+              : 'Connection: Direct'}
+          </p>
+        )}
       </div>
       {auth === null ? (
         <div className="px-5 py-8 text-center text-[12.5px] text-muted-foreground">

@@ -1,8 +1,9 @@
-import { request as httpRequest } from 'node:http'
+import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { basename, isAbsolute } from 'node:path'
 import { URL } from 'node:url'
-import type { BrowserContext, ProbeResult } from '../../shared/types'
+import type { BrowserContext, ProbeResult, ProxyConfig } from '../../shared/types'
+import { createProxyConnection } from '../network/proxyTunnel'
 import { testKnobs } from '../testKnobs'
 import { requestHeaders } from './browserContext'
 import { parseContentDispositionFilename } from './contentDisposition'
@@ -47,8 +48,15 @@ function requestFirstBytes(
   deadline: number,
   browser: BrowserContext | undefined,
   ranged: boolean,
-  range = `bytes=0-${PROBE_RANGE_END}`
+  range = `bytes=0-${PROBE_RANGE_END}`,
+  proxy?: ProxyConfig
 ): Promise<ProbeResponse> {
+  const headers = ranged
+    ? { ...requestHeaders(url, browser), Range: range }
+    : requestHeaders(url, browser)
+  if (proxy?.enabled) {
+    return requestFirstBytesThroughProxy(url, deadline, headers, proxy)
+  }
   return new Promise((resolve, reject) => {
     const requester = url.protocol === 'https:' ? httpsRequest : httpRequest
     const req = requester(
@@ -57,9 +65,7 @@ function requestFirstBytes(
         hostname: url.hostname.replace(/^\[|\]$/g, ''),
         port: url.port || undefined,
         path: `${url.pathname}${url.search}`,
-        headers: ranged
-          ? { ...requestHeaders(url, browser), Range: range }
-          : requestHeaders(url, browser)
+        headers
       },
       (res) => {
         clearTimeout(timer)
@@ -77,6 +83,210 @@ function requestFirstBytes(
     })
     req.end()
   })
+}
+
+async function requestFirstBytesThroughProxy(
+  url: URL,
+  deadline: number,
+  headers: Record<string, string>,
+  proxy: ProxyConfig
+): Promise<ProbeResponse> {
+  const isHttps = url.protocol === 'https:'
+  const host = url.hostname.replace(/^\[|\]$/g, '')
+  const port = url.port ? Number(url.port) : isHttps ? 443 : 80
+  const remaining = Math.max(1, deadline - Date.now())
+  const abortController = new AbortController()
+  let timedOut = false
+  const connectTimer = setTimeout(() => {
+    timedOut = true
+    abortController.abort()
+  }, remaining)
+
+  let tunnel: Awaited<ReturnType<typeof createProxyConnection>>
+  try {
+    tunnel = await createProxyConnection(
+      undefined,
+      host,
+      port,
+      isHttps,
+      proxy,
+      undefined,
+      abortController.signal
+    )
+  } catch (error) {
+    clearTimeout(connectTimer)
+    if (timedOut) throw new Error(NO_RESPONSE)
+    throw error
+  }
+  clearTimeout(connectTimer)
+
+  return new Promise<ProbeResponse>((resolve, reject) => {
+    const req = httpRequest(
+      {
+        method: 'GET',
+        hostname: host,
+        port,
+        path: `${url.pathname}${url.search}`,
+        headers: { Host: url.host, ...headers },
+        agent: false,
+        createConnection: () => tunnel
+      },
+      (res: IncomingMessage) => {
+        clearTimeout(timer)
+        res.destroy()
+        tunnel.destroy()
+        resolve({ statusCode: res.statusCode ?? 0, headers: res.headers as Headers })
+      }
+    )
+    const timer = setTimeout(
+      () => {
+        req.destroy(new Error(NO_RESPONSE))
+        tunnel.destroy()
+      },
+      Math.max(1, deadline - Date.now())
+    )
+    req.on('error', (error) => {
+      clearTimeout(timer)
+      tunnel.destroy()
+      reject(error)
+    })
+    req.end()
+  })
+}
+
+async function fetchBodyThroughProxy(
+  rawUrl: string,
+  timeoutMs: number,
+  headers: Record<string, string>,
+  proxy: ProxyConfig,
+  maxBytes: number,
+  tooLargeMessage: string
+): Promise<Buffer> {
+  let current = new URL(rawUrl)
+  const deadline = Date.now() + timeoutMs
+
+  for (let redirect = 0; redirect <= MAX_REDIRECTS; redirect += 1) {
+    const isHttps = current.protocol === 'https:'
+    const host = current.hostname.replace(/^\[|\]$/g, '')
+    const port = current.port ? Number(current.port) : isHttps ? 443 : 80
+    const abortController = new AbortController()
+    let timedOut = false
+    const connectTimer = setTimeout(
+      () => {
+        timedOut = true
+        abortController.abort()
+      },
+      Math.max(1, deadline - Date.now())
+    )
+    let tunnel: Awaited<ReturnType<typeof createProxyConnection>>
+    try {
+      tunnel = await createProxyConnection(
+        undefined,
+        host,
+        port,
+        isHttps,
+        proxy,
+        undefined,
+        abortController.signal
+      )
+    } catch (error) {
+      clearTimeout(connectTimer)
+      if (timedOut) throw new Error(NO_RESPONSE)
+      throw error
+    }
+    clearTimeout(connectTimer)
+
+    const result = await new Promise<
+      { kind: 'redirect'; location: string } | { kind: 'body'; data: Buffer }
+    >((resolve, reject) => {
+      let settled = false
+      const done = (fn: () => void): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        fn()
+      }
+      const req = httpRequest(
+        {
+          method: 'GET',
+          hostname: host,
+          port,
+          path: `${current.pathname}${current.search}`,
+          headers: { Host: current.host, ...headers },
+          agent: false,
+          createConnection: () => tunnel
+        },
+        (res: IncomingMessage) => {
+          const status = res.statusCode ?? 0
+          if (status >= 300 && status < 400) {
+            const location = headerValue(res.headers as Headers, 'location')
+            res.destroy()
+            tunnel.destroy()
+            if (location) {
+              done(() => resolve({ kind: 'redirect', location }))
+              return
+            }
+          }
+          if (status < 200 || status >= 300) {
+            res.destroy()
+            tunnel.destroy()
+            done(() => reject(new Error(`Server responded with status ${status || 'unknown'}`)))
+            return
+          }
+          const chunks: Buffer[] = []
+          let total = 0
+          res.on('data', (chunk: Buffer) => {
+            total += chunk.length
+            if (total > maxBytes) {
+              res.destroy()
+              tunnel.destroy()
+              done(() => reject(new Error(tooLargeMessage)))
+              return
+            }
+            chunks.push(chunk)
+          })
+          res.on('end', () => {
+            tunnel.destroy()
+            done(() => resolve({ kind: 'body', data: Buffer.concat(chunks) }))
+          })
+          res.on('error', (error) => {
+            tunnel.destroy()
+            done(() => reject(error))
+          })
+        }
+      )
+      const timer = setTimeout(
+        () => {
+          req.destroy(new Error(NO_RESPONSE))
+          tunnel.destroy()
+        },
+        Math.max(1, deadline - Date.now())
+      )
+      req.on('error', (error) => {
+        tunnel.destroy()
+        done(() => reject(error))
+      })
+      req.end()
+    })
+
+    if (result.kind === 'redirect') {
+      if (redirect === MAX_REDIRECTS) {
+        throw new Error('Too many redirects while checking the link')
+      }
+      const next = new URL(result.location, current)
+      if (next.origin !== current.origin) {
+        headers = Object.fromEntries(
+          Object.entries(headers).filter(
+            ([name]) => name.toLowerCase() !== 'cookie' && name.toLowerCase() !== 'authorization'
+          )
+        )
+      }
+      current = next
+      continue
+    }
+    return result.data
+  }
+  throw new Error('Too many redirects while checking the link')
 }
 
 function fileNameFromHeaders(headers: Headers, url: URL): string {
@@ -98,7 +308,8 @@ function fileNameFromHeaders(headers: Headers, url: URL): string {
 
 async function requestFollowingRedirects(
   rawUrl: string,
-  browser: BrowserContext | undefined
+  browser: BrowserContext | undefined,
+  proxy?: ProxyConfig
 ): Promise<{ current: URL; response: ProbeResponse | null }> {
   let current = new URL(rawUrl)
   let response: ProbeResponse | null = null
@@ -106,13 +317,13 @@ async function requestFollowingRedirects(
 
   for (let redirect = 0; redirect <= MAX_REDIRECTS; redirect += 1) {
     let ranged = true
-    response = await requestFirstBytes(current, deadline, browser, ranged)
+    response = await requestFirstBytes(current, deadline, browser, ranged, undefined, proxy)
     // Some servers refuse any Range request with 403 while serving the same URL in full (#131).
     // Ask once more without one: if that works, the file downloads as one stream from byte zero,
     // which sends no Range either — the same as on a server without range support.
     if (response.statusCode === 403 && ranged) {
       ranged = false
-      response = await requestFirstBytes(current, deadline, browser, ranged)
+      response = await requestFirstBytes(current, deadline, browser, ranged, undefined, proxy)
     }
     if (response.statusCode >= 300 && response.statusCode < 400) {
       const location = headerValue(response.headers, 'location')
@@ -136,15 +347,16 @@ async function requestFollowingRedirects(
 async function etagIsPerRange(
   url: URL,
   browser: BrowserContext | undefined,
-  first: ProbeResponse
+  first: ProbeResponse,
+  proxy?: ProxyConfig
 ): Promise<boolean> {
   const etag = headerValue(first.headers, 'etag')
   const total = /\/(\d+)$/.exec(headerValue(first.headers, 'content-range') ?? '')?.[1]
   if (first.statusCode !== 206 || !etag || !total || Number(total) <= 2048) return false
   const deadline = Date.now() + PROBE_TIMEOUT_MS
   try {
-    const again = await requestFirstBytes(url, deadline, browser, true)
-    const next = await requestFirstBytes(url, deadline, browser, true, 'bytes=1024-2047')
+    const again = await requestFirstBytes(url, deadline, browser, true, undefined, proxy)
+    const next = await requestFirstBytes(url, deadline, browser, true, 'bytes=1024-2047', proxy)
     const etagOf = (r: ProbeResponse): string => normalizeEtag(headerValue(r.headers, 'etag') ?? '')
     return (
       again.statusCode === 206 &&
@@ -179,7 +391,11 @@ function isNzbLink(headers: Headers, url: URL, fileName: string): boolean {
  * .torrent, or the path of a .torrent on this computer (opened or dropped on the window) — or an
  * NZB, by link or path, the same way. `browser`: what the browser it came from sends with it (see
  * BrowserContext). */
-export async function probeUrl(rawUrl: string, browser?: BrowserContext): Promise<ProbeResult> {
+export async function probeUrl(
+  rawUrl: string,
+  browser?: BrowserContext,
+  proxy?: ProxyConfig
+): Promise<ProbeResult> {
   if (/^magnet:/i.test(rawUrl)) return describeTorrent(await fetchMagnetMetadata(rawUrl), rawUrl)
   if (isAbsolute(rawUrl) && /\.torrent$/i.test(rawUrl)) {
     return describeTorrent(await readTorrentFile(rawUrl), rawUrl)
@@ -189,7 +405,8 @@ export async function probeUrl(rawUrl: string, browser?: BrowserContext): Promis
     return describeNzb(await readNzbFile(rawUrl), rawUrl, basename(rawUrl))
   }
 
-  const { current, response } = await requestFollowingRedirects(rawUrl, browser)
+  const activeProxy = proxy?.enabled ? proxy : undefined
+  const { current, response } = await requestFollowingRedirects(rawUrl, browser, activeProxy)
 
   // An empty file can't satisfy a request for its first bytes: the server answers 416 and gives
   // the size as `bytes */0`. That's a valid, empty download, not an error.
@@ -217,11 +434,16 @@ export async function probeUrl(rawUrl: string, browser?: BrowserContext): Promis
 
   if (isTorrentLink(response.headers, current)) {
     const finalUrl = current.toString()
-    const torrentFile = await downloadTorrentFile(
-      finalUrl,
-      PROBE_TIMEOUT_MS,
-      requestHeaders(current, browser)
-    )
+    const torrentFile = activeProxy
+      ? await fetchBodyThroughProxy(
+          finalUrl,
+          PROBE_TIMEOUT_MS,
+          requestHeaders(current, browser),
+          activeProxy,
+          10 * 1024 * 1024,
+          'Plexo supports .torrent files up to 10 MB.'
+        )
+      : await downloadTorrentFile(finalUrl, PROBE_TIMEOUT_MS, requestHeaders(current, browser))
     return describeTorrent(torrentFile, finalUrl)
   }
 
@@ -229,11 +451,16 @@ export async function probeUrl(rawUrl: string, browser?: BrowserContext): Promis
   // Off, an NZB is a file like any other: for another newsreader to take.
   if (isNzbLink(response.headers, current, suggestedFileName) && (await usenetEnabled())) {
     const finalUrl = current.toString()
-    const nzbFile = await downloadNzbFile(
-      finalUrl,
-      PROBE_TIMEOUT_MS,
-      requestHeaders(current, browser)
-    )
+    const nzbFile = activeProxy
+      ? await fetchBodyThroughProxy(
+          finalUrl,
+          PROBE_TIMEOUT_MS,
+          requestHeaders(current, browser),
+          activeProxy,
+          64 * 1024 * 1024,
+          'Plexo supports NZB files up to 64 MB.'
+        )
+      : await downloadNzbFile(finalUrl, PROBE_TIMEOUT_MS, requestHeaders(current, browser))
     return describeNzb(nzbFile, finalUrl, suggestedFileName)
   }
   // An indexer's API answers in XML either way: an NZB it doesn't label as one, or an error (a
@@ -241,11 +468,33 @@ export async function probeUrl(rawUrl: string, browser?: BrowserContext): Promis
   if (/xml/i.test(headerValue(response.headers, 'content-type') ?? '')) {
     const finalUrl = current.toString()
     const headers = requestHeaders(current, browser)
-    const start = await sniffXml(finalUrl, PROBE_TIMEOUT_MS, headers)
+    const start = activeProxy
+      ? (
+          await fetchBodyThroughProxy(
+            finalUrl,
+            PROBE_TIMEOUT_MS,
+            { ...headers, Range: 'bytes=0-4095' },
+            activeProxy,
+            64 * 1024 * 1024,
+            'Plexo supports NZB files up to 64 MB.'
+          )
+        )
+          .subarray(0, 4096)
+          .toString('utf-8')
+      : await sniffXml(finalUrl, PROBE_TIMEOUT_MS, headers)
     const refusal = indexerError(start)
     if (refusal) throw new Error(refusal)
     if (/<(?:[\w-]+:)?nzb\b/i.test(start) && (await usenetEnabled())) {
-      const nzbFile = await downloadNzbFile(finalUrl, PROBE_TIMEOUT_MS, headers)
+      const nzbFile = activeProxy
+        ? await fetchBodyThroughProxy(
+            finalUrl,
+            PROBE_TIMEOUT_MS,
+            headers,
+            activeProxy,
+            64 * 1024 * 1024,
+            'Plexo supports NZB files up to 64 MB.'
+          )
+        : await downloadNzbFile(finalUrl, PROBE_TIMEOUT_MS, headers)
       return describeNzb(nzbFile, finalUrl, suggestedFileName)
     }
   }
@@ -279,7 +528,9 @@ export async function probeUrl(rawUrl: string, browser?: BrowserContext): Promis
     if (contentLength) totalBytes = Number(contentLength)
   }
 
-  const perRange = supportsRanges ? await etagIsPerRange(current, browser, response) : false
+  const perRange = supportsRanges
+    ? await etagIsPerRange(current, browser, response, activeProxy)
+    : false
 
   return {
     kind: 'http',
