@@ -10,6 +10,16 @@
 
   root.PlexoChangelog = [
     {
+      version: 'v1.1.6',
+      items: [
+        {
+          kind: 'fixed',
+          title: 'Pause/resume race at segment boundaries in Rust engine',
+          text: 'Fixed a race where pausing right as a segment finished writing its final bytes saved it as `downloading` with 100% progress, causing resume to send an inverted `Range` header (`HTTP 416`) and discard segmented progress into a single-connection restart.'
+        }
+      ]
+    },
+    {
       version: 'v1.1.5',
       items: [
         {

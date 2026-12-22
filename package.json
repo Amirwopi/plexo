@@ -1,6 +1,6 @@
 {
   "name": "plexo",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "description": "Plexo Ultra — Forked & optimized multi-network download manager with native Rust HTTP engine, hardened proxy profiles, automatic Telegram proxy fallback, and Advanced Debug console.",
   "main": "./out/main/index.js",
   "author": "Amirwopi (forked from Anmol Kapil)",

@@ -267,7 +267,7 @@ impl BlockScheduler {
         supports_ranges: bool,
         restored: Vec<SegmentState>,
     ) -> Self {
-        let segments = if restored.len() == plan.blocks.len()
+        let mut segments = if restored.len() == plan.blocks.len()
             && restored.iter().enumerate().all(|(position, segment)| {
                 segment.index == position
                     && plan.blocks.get(position).is_some_and(|planned| {
@@ -291,6 +291,19 @@ impl BlockScheduler {
                 })
                 .collect()
         };
+        if supports_ranges {
+            // A segment paused right after writing its last byte may be persisted as
+            // "downloading" with bytes_downloaded == length. Treat it as completed so
+            // resume never emits an inverted Range (start > end) and triggers HTTP 416.
+            for segment in &mut segments {
+                if let Some(length) = segment.length()
+                    && segment.bytes_downloaded >= length
+                {
+                    segment.bytes_downloaded = length;
+                    segment.status = BlockStatus::Completed;
+                }
+            }
+        }
         let received = segments
             .iter()
             .map(|segment| segment.bytes_downloaded)
@@ -348,6 +361,14 @@ impl BlockScheduler {
                     // Without ranges the server can only restart from byte zero. Progress is not
                     // trusted until a full body is written.
                     segment.bytes_downloaded = 0;
+                } else if let Some(length) = segment.length()
+                    && segment.bytes_downloaded >= length
+                {
+                    // Guard against claiming an already-full ranged block (e.g. a worker
+                    // interrupted right after durably writing the final byte).
+                    segment.bytes_downloaded = length;
+                    segment.status = BlockStatus::Completed;
+                    continue;
                 }
                 segment.status = BlockStatus::Downloading;
                 // A fresh block belongs to this claim's network. A retried block with a retained
@@ -719,5 +740,44 @@ mod tests {
             let delay = retry_delay_ms(attempt, 250, 15_000);
             assert!(delay <= 15_000);
         }
+    }
+
+    #[test]
+    fn full_pending_segment_is_completed_instead_of_claiming_inverted_range() {
+        let plan = plan_download(Some(20), true, 1, Some(10));
+        let restored = vec![
+            SegmentState {
+                index: 0,
+                range_start: 0,
+                range_end: Some(9),
+                bytes_downloaded: 10,
+                status: BlockStatus::Pending,
+                attempts: 1,
+                interface_id: Some("net-a".into()),
+                not_before_ms: 0,
+            },
+            SegmentState {
+                index: 1,
+                range_start: 10,
+                range_end: Some(19),
+                bytes_downloaded: 0,
+                status: BlockStatus::Pending,
+                attempts: 0,
+                interface_id: None,
+                not_before_ms: 0,
+            },
+        ];
+        let mut scheduler = BlockScheduler::new(&plan, Some(20), true, restored);
+        assert_eq!(scheduler.segments()[0].status, BlockStatus::Completed);
+        let claim = scheduler.claim_next("net-b").unwrap();
+        assert_eq!(claim.index, 1);
+        assert_eq!(claim.range_start, 10);
+        assert_eq!(claim.range_end, Some(19));
+
+        // Also cover a block that hits 100% progress and is released before complete_block runs.
+        scheduler.record_progress(1, 10);
+        scheduler.release_retry(1, false);
+        assert!(scheduler.claim_next("net-b").is_none());
+        assert!(scheduler.is_complete());
     }
 }

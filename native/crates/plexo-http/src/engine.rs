@@ -2917,6 +2917,9 @@ pub async fn download_with_rate(
     }
     while let Ok(event) = progress_rx.try_recv() {
         scheduler.record_progress(event.block_index, event.written);
+        if scheduler.supports_ranges() {
+            scheduler.complete_block(event.block_index);
+        }
         if let Some(network) = networks.get_mut(event.network_index) {
             network.bytes = network.bytes.saturating_add(event.network_bytes);
         }
