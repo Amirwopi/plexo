@@ -152,7 +152,8 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   const [streamsChoice, setStreamsChoice] = useState<StreamsChoice>('auto')
   // Proxy decision for this HTTP download: 'network' keeps each network's own proxy settings,
   // 'direct' ignores them, or a saved profile id routes every selected network through it.
-  const [proxyChoice, setProxyChoice] = useState<string>('network')
+  // Pre-filled when the browser extension already probed using a specific proxy profile.
+  const [proxyChoice, setProxyChoice] = useState<string>(() => shownLink?.proxyChoice ?? 'network')
   const [proxyProfiles, setProxyProfiles] = useState<ProxyProfileSummary[]>([])
   // The news server, for an NZB: undefined until it has been asked for, null when there's none.
   const [server, setServer] = useState<UsenetServer | null | undefined>(undefined)
@@ -230,7 +231,8 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
     if (given && given.url !== trimmed) dropLink(given.id, false)
     setFileNameOverride(null)
     setSkippedFiles([])
-    if (given?.url === trimmed && given.probe && proxyChoice === 'network') {
+    const initialProxyChoice = given?.proxyChoice ?? 'network'
+    if (given?.url === trimmed && given.probe && proxyChoice === initialProxyChoice) {
       setProbe({ status: 'ready', result: given.probe })
       return
     }

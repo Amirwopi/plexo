@@ -85,6 +85,10 @@ jobs:
             pnpm exec sentry-cli sourcemaps upload --release "plexo@$(node -p "require('./package.json').version")" out
           fi
 
+      - name: Build browser extensions (Chrome & Firefox)
+        if: runner.os == 'Linux'
+        run: pnpm run build:extension
+
       - name: Package
         run: pnpm exec electron-builder ${{ matrix.target }} --publish never
 
@@ -100,6 +104,16 @@ jobs:
             dist/*.tar.gz
             dist/*.yml
             dist/*.blockmap
+          if-no-files-found: error
+
+      - name: Upload browser extension packages
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-extensions
+          path: |
+            extension/dist/plexo-ultra-extension-*.zip
+            extension/dist/plexo-ultra-extension-*.xpi
           if-no-files-found: error
 
   release:
@@ -121,6 +135,7 @@ jobs:
         run: |
           node scripts/release-notes.mjs "$TAG" > "$RUNNER_TEMP/notes.md"
           node scripts/release-notes.mjs "$TAG" --files > "$RUNNER_TEMP/files.txt"
+          find dist -maxdepth 1 \( -name 'plexo-ultra-extension-*.zip' -o -name 'plexo-ultra-extension-*.xpi' \) | sort >> "$RUNNER_TEMP/files.txt"
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release edit "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
             xargs -d '\n' gh release upload "$TAG" --clobber < "$RUNNER_TEMP/files.txt"

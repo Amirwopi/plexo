@@ -1,20 +1,24 @@
 import { reportFailure } from './reporting'
 import { randomUUID } from 'node:crypto'
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { app } from 'electron'
 import {
   BRIDGE_API,
   BRIDGE_DEADLINE_MS,
   BRIDGE_PORTS,
   type BridgeAddRequest,
+  type BridgeDownloadsSummary,
   type BridgeHandoff,
-  type BridgePing
+  type BridgePing,
+  type BridgeProxyMode,
+  type BridgeProxySummary
 } from '../shared/browserBridge'
-import type { BrowserContext, ProbeResult } from '../shared/types'
+import type { BrowserContext, ProbeResult, ProxyConfig } from '../shared/types'
 import { browserContextFrom, requestHeaders } from './download/browserContext'
 import type { DownloadManager } from './download/downloadManager'
 import { probeUrl } from './download/probe'
 import type { Offer } from './openLinks'
+import { listProxyProfiles, resolveProxyProfile } from './proxyProfiles'
 import { loadSettings, saveSettings } from './settings'
 
 // HTTP on 127.0.0.1 works in every browser with nothing to register. There's no pairing: nothing
@@ -26,9 +30,10 @@ const MAX_BODY_BYTES = 64 * 1024
 const HANDOFF_MS = 15_000
 // Any extension's origin: Firefox gives each install its own id, so ours can't be pinned.
 const EXTENSION_ORIGIN = /^(chrome|moz)-extension:\/\/[a-z0-9-]+$/i
+const PROXY_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/
 
 export interface BridgeHost {
-  manager: DownloadManager
+  manager: Pick<DownloadManager, 'failedMatch' | 'listDownloads' | 'httpDiagnostics'>
   offer: (offer: Offer) => void
 }
 
@@ -47,12 +52,7 @@ export async function startBridge(bridgeHost: BridgeHost): Promise<void> {
   host = bridgeHost
   extensionUsed = (await loadSettings()).browserExtensionUsed === true
   for (const port of BRIDGE_PORTS) {
-    const server = createServer((req, res) => {
-      void handle(req, res, port).catch((error) => {
-        reportFailure('bridge', error)
-        end(res, 500)
-      })
-    })
+    const server = createBridgeServer(bridgeHost, () => port)
     const listened = await new Promise<boolean>((resolve) => {
       server.once('error', () => resolve(false))
       server.listen(port, '127.0.0.1', () => resolve(true))
@@ -63,6 +63,17 @@ export async function startBridge(bridgeHost: BridgeHost): Promise<void> {
     }
   }
   console.error(`[plexo] browser bridge: ports ${BRIDGE_PORTS.join(', ')} are all taken`)
+}
+
+/** Creates a localhost bridge HTTP server bound to the given host (used both in production and tests). */
+export function createBridgeServer(bridgeHost: BridgeHost, getPort: () => number): Server {
+  host = bridgeHost
+  return createServer((req, res) => {
+    void handle(req, res, getPort()).catch((error) => {
+      reportFailure('bridge', error)
+      end(res, 500)
+    })
+  })
 }
 
 function end(res: ServerResponse, code: number, headers: Record<string, string> = {}): void {
@@ -79,6 +90,53 @@ function json(
   if (res.writableEnded || res.destroyed) return
   res.writeHead(code, { ...headers, 'Content-Type': 'application/json' })
   res.end(JSON.stringify(body))
+}
+
+async function sanitizedProxySummaries(): Promise<BridgeProxySummary[]> {
+  try {
+    const profiles = await listProxyProfiles()
+    return profiles
+      .filter((profile) => profile.enabled)
+      .map((profile) => ({
+        id: profile.id,
+        name: profile.name ?? '',
+        type: profile.type,
+        host: profile.host,
+        port: profile.port
+      }))
+  } catch {
+    return []
+  }
+}
+
+async function downloadsSummary(): Promise<BridgeDownloadsSummary | undefined> {
+  if (!host?.manager) return undefined
+  try {
+    const [items, diagnostics] = await Promise.all([
+      host.manager.listDownloads(),
+      host.manager.httpDiagnostics()
+    ])
+    let runningCount = 0
+    let queuedCount = 0
+    let totalSpeedBytesPerSec = 0
+    for (const item of items) {
+      if (item.state.status === 'downloading') {
+        runningCount += 1
+        totalSpeedBytesPerSec += item.state.speedBytesPerSec || 0
+      } else if (item.state.status === 'queued') {
+        queuedCount += 1
+      }
+    }
+    return {
+      activeCount: runningCount + queuedCount,
+      runningCount,
+      queuedCount,
+      totalSpeedBytesPerSec,
+      httpBackend: diagnostics.selectedBackend
+    }
+  } catch {
+    return undefined
+  }
 }
 
 async function handle(req: IncomingMessage, res: ServerResponse, port: number): Promise<void> {
@@ -108,10 +166,17 @@ async function handle(req: IncomingMessage, res: ServerResponse, port: number): 
   }
   if (req.method === 'GET' && path === '/ping') {
     noteExtension()
+    const [proxyProfiles, downloads] = await Promise.all([
+      sanitizedProxySummaries(),
+      downloadsSummary()
+    ])
     return json(res, 200, cors, {
       app: 'plexo',
+      name: 'Plexo Ultra',
       version: app.getVersion(),
-      api: BRIDGE_API
+      api: BRIDGE_API,
+      proxyProfiles,
+      ...(downloads ? { downloads } : {})
     } satisfies BridgePing)
   }
   if (req.method === 'POST' && path === '/add') {
@@ -156,7 +221,8 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 
 function addRequestFrom(body: unknown): BridgeAddRequest | null {
   if (typeof body !== 'object' || body === null) return null
-  const { url, browser, pageUrl, minBytes, fileName } = body as Record<string, unknown>
+  const { url, browser, pageUrl, minBytes, fileName, proxyMode, proxyProfileId, manual } =
+    body as Record<string, unknown>
   if (typeof url !== 'string' || url.length > 8192 || !/^(https?:\/\/|magnet:\?)/i.test(url)) {
     return null
   }
@@ -173,25 +239,78 @@ function addRequestFrom(body: unknown): BridgeAddRequest | null {
   ) {
     return null
   }
+  let validProxyMode: BridgeProxyMode | undefined
+  if (proxyMode !== undefined) {
+    if (proxyMode !== 'network' && proxyMode !== 'direct' && proxyMode !== 'proxy') return null
+    validProxyMode = proxyMode
+  }
+  let validProfileId: string | undefined
+  if (proxyProfileId !== undefined) {
+    if (typeof proxyProfileId !== 'string' || !PROXY_ID_PATTERN.test(proxyProfileId)) return null
+    validProfileId = proxyProfileId
+  }
+  if (validProxyMode === 'proxy' && !validProfileId) return null
+  if (manual !== undefined && typeof manual !== 'boolean') return null
+
   return {
     url,
     browser: context,
     pageUrl: pageUrl as string | undefined,
     minBytes: minBytes as number | undefined,
-    fileName: fileName as string | undefined
+    fileName: fileName as string | undefined,
+    ...(validProxyMode ? { proxyMode: validProxyMode } : {}),
+    ...(validProfileId ? { proxyProfileId: validProfileId } : {}),
+    ...(manual === true ? { manual: true } : {})
+  }
+}
+
+async function resolveBridgeProbeProxy(
+  request: BridgeAddRequest
+): Promise<{ proxy?: ProxyConfig; proxyChoice?: string }> {
+  if (request.proxyMode === 'direct') {
+    return { proxy: undefined, proxyChoice: 'direct' }
+  }
+  if (request.proxyMode === 'proxy' && request.proxyProfileId) {
+    const profile = await resolveProxyProfile(request.proxyProfileId)
+    return {
+      proxy: {
+        enabled: true,
+        type: profile.type,
+        host: profile.host,
+        port: profile.port,
+        ...(profile.username ? { username: profile.username } : {}),
+        ...(profile.password !== undefined ? { password: profile.password } : {}),
+        id: profile.id,
+        ...(profile.name ? { name: profile.name } : {})
+      },
+      proxyChoice: profile.id
+    }
+  }
+  // Default / 'network': honor the first enabled network's saved proxy if one is configured.
+  try {
+    const settings = await loadSettings()
+    const preferences = settings.networkPreferences ?? {}
+    const active = Object.values(preferences).find((pref) => !pref.off && pref.proxy?.enabled)
+    return {
+      proxy: active?.proxy?.enabled ? active.proxy : undefined,
+      proxyChoice: request.proxyMode === 'network' ? 'network' : undefined
+    }
+  } catch {
+    return { proxy: undefined }
   }
 }
 
 /** The probe, or why the browser should keep the download. */
 async function checked(
   request: BridgeAddRequest,
+  proxy: ProxyConfig | undefined,
   gone: Promise<void>
 ): Promise<ProbeResult | string> {
   let timer: NodeJS.Timeout | undefined
   try {
     // ponytail: the probe isn't cancelled, only no longer waited for; it ends at its own timeout.
     return await Promise.race([
-      probeUrl(request.url, request.browser),
+      probeUrl(request.url, request.browser, proxy),
       new Promise<string>((resolve) => {
         timer = setTimeout(resolve, BRIDGE_DEADLINE_MS, 'The server took too long to answer.')
       }),
@@ -220,12 +339,26 @@ async function add(
   }
 
   // A magnet link has nothing to check here: New download looks it up.
-  if (/^magnet:/i.test(request.url)) return hold({ url: request.url })
+  if (/^magnet:/i.test(request.url)) return hold({ url: request.url, from: request.browser?.name })
+
+  let resolvedProxy: { proxy?: ProxyConfig; proxyChoice?: string }
+  try {
+    resolvedProxy = await resolveBridgeProbeProxy(request)
+  } catch {
+    if (request.manual) {
+      return hold({
+        url: request.url,
+        browser: request.browser,
+        from: request.browser?.name
+      })
+    }
+    return keep('Selected proxy profile is unavailable.')
+  }
 
   const gone = new Promise<void>((resolve) =>
     res.once('close', () => !res.writableFinished && resolve())
   )
-  const checkedProbe = await checked(request, gone)
+  const checkedProbe = await checked(request, resolvedProxy.proxy, gone)
   const probe =
     typeof checkedProbe !== 'string' && checkedProbe.kind === 'http' && request.fileName
       ? { ...checkedProbe, suggestedFileName: request.fileName }
@@ -233,7 +366,19 @@ async function add(
   // The extension gave up and the browser kept the download: adding it too would make two. From
   // here on nothing awaits, so the answer can't come after the extension has stopped waiting.
   if (res.writableEnded || res.destroyed) return
-  if (typeof probe === 'string') return keep(probe)
+  if (typeof probe === 'string') {
+    // Explicit user sends (context menu / Quick Send) still open in New Download so the user
+    // can pick a proxy or inspect the error instead of getting silent failure.
+    if (request.manual) {
+      return hold({
+        url: request.url,
+        browser: request.browser,
+        from: request.browser?.name,
+        ...(resolvedProxy.proxyChoice ? { proxyChoice: resolvedProxy.proxyChoice } : {})
+      })
+    }
+    return keep(probe)
+  }
   if (
     probe.kind === 'http' &&
     request.minBytes !== undefined &&
@@ -248,6 +393,7 @@ async function add(
     browser: request.browser,
     from: request.browser?.name,
     signedInTo: signedInTo(request, probe),
+    ...(resolvedProxy.proxyChoice ? { proxyChoice: resolvedProxy.proxyChoice } : {}),
     resumes: probe.kind === 'http' ? host.manager.failedMatch(probe) : undefined
   })
 }

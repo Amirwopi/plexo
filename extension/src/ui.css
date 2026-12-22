@@ -1,4 +1,4 @@
-/* The app's tokens (src/renderer/src/assets/main.css), so the extension looks like Plexo. */
+/* The app's tokens (src/renderer/src/assets/main.css), so the extension looks like Plexo Ultra. */
 @font-face {
   font-family: 'Manrope';
   font-weight: 400 700;
@@ -21,12 +21,14 @@
   --border: #e0e0e2;
   --strong: #b9b9bb;
   --on: #1f8a70;
+  --on-soft: rgba(31, 138, 112, 0.12);
   /* Darker than the app's #d97706, so white text on it reads at WCAG AA. */
   --accent: #b45309;
   --accent-on: #ffffff;
   --warn: #92400e;
   --warn-bg: #fef3c7;
   --warn-border: #fde68a;
+  --danger: #b91c1c;
   --mono: 'Roboto Mono', ui-monospace, Menlo, monospace;
 }
 @media (prefers-color-scheme: dark) {
@@ -40,11 +42,13 @@
     --border: #2b2f33;
     --strong: #3a3f44;
     --on: #4ea89a;
+    --on-soft: rgba(78, 168, 154, 0.14);
     --accent: #d8a44c;
     --accent-on: #1b1408;
     --warn: #e8bb6d;
     --warn-bg: #33291a;
     --warn-border: #54421f;
+    --danger: #f87171;
   }
 }
 
@@ -82,7 +86,7 @@ a {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 14px;
+  padding: 13px 14px;
   border-bottom: 0.5px solid var(--border);
 }
 .grow {
@@ -104,6 +108,17 @@ a {
 }
 .dot.warn {
   background: var(--accent);
+}
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font: 500 10.5px var(--mono);
+  background: var(--on-soft);
+  color: var(--on);
+  white-space: nowrap;
 }
 
 /* A real checkbox under the switch look, so keyboards and screen readers still work. */
@@ -144,6 +159,7 @@ a {
 .switch:focus-visible,
 button:focus-visible,
 input:focus-visible,
+select:focus-visible,
 a:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -163,6 +179,11 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  white-space: nowrap;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 button.primary {
   border: none;
@@ -177,7 +198,9 @@ button.ghost {
 }
 
 input[type='text'],
-input[type='number'] {
+input[type='url'],
+input[type='number'],
+select {
   font: inherit;
   height: 32px;
   padding: 0 10px;
@@ -185,6 +208,10 @@ input[type='number'] {
   border: 0.5px solid var(--strong);
   background: var(--input);
   color: var(--text);
+}
+select {
+  padding-right: 8px;
+  cursor: pointer;
 }
 
 .notice {
@@ -198,4 +225,33 @@ input[type='number'] {
   background: var(--warn-bg);
   color: var(--warn);
   font-size: 12.5px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 18px 14px;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 0.5px solid var(--border);
+  background: var(--bg);
+  font: 12px var(--mono);
+}
+.chip button {
+  height: auto;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: var(--text3);
+  font-size: 14px;
+  line-height: 1;
+}
+.chip button:hover {
+  color: var(--text);
 }

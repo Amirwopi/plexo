@@ -2,11 +2,11 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Plexo</title>
+    <title>Plexo Ultra</title>
     <link rel="stylesheet" href="ui.css" />
     <style>
       body {
-        width: 340px;
+        width: 360px;
       }
       header {
         display: flex;
@@ -19,9 +19,19 @@
         width: 22px;
         height: 22px;
       }
-      header strong {
+      .brand {
         flex: 1;
+        min-width: 0;
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+      }
+      .brand strong {
         font-size: 14px;
+      }
+      .brand .ver {
+        font: 10.5px var(--mono);
+        color: var(--text3);
       }
       #status {
         display: flex;
@@ -30,6 +40,16 @@
         font: 11px var(--mono);
         color: var(--text2);
       }
+      #live-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 14px;
+        background: var(--bg2);
+        border-bottom: 0.5px solid var(--border);
+        font-size: 11.5px;
+      }
       #site-host {
         font: 500 12.5px var(--mono);
         overflow: hidden;
@@ -37,11 +57,51 @@
         white-space: nowrap;
       }
       #closed {
-        padding: 16px 14px;
+        padding: 14px;
         display: flex;
         flex-direction: column;
         gap: 10px;
         border-bottom: 0.5px solid var(--border);
+      }
+      #quick-send {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 12px 14px;
+        border-bottom: 0.5px solid var(--border);
+      }
+      #quick-send .input-row {
+        display: flex;
+        gap: 6px;
+      }
+      #quick-send input {
+        flex: 1;
+        min-width: 0;
+        font-size: 12px;
+      }
+      #quick-feedback {
+        font-size: 11.5px;
+      }
+      #quick-feedback.ok {
+        color: var(--on);
+      }
+      #quick-feedback.err {
+        color: var(--danger);
+      }
+      #proxy-row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+      }
+      #proxy-row .proxy-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      #proxy-select {
+        width: 100%;
+        font-size: 12px;
       }
       footer {
         display: flex;
@@ -60,24 +120,63 @@
   <body>
     <header>
       <img src="icons/icon-32.png" alt="" />
-      <strong>Plexo</strong>
+      <div class="brand">
+        <strong>Plexo Ultra</strong>
+        <span class="ver" id="app-ver"></span>
+      </div>
       <div id="status" role="status">
         <span class="dot" id="status-dot"></span><span id="status-text">…</span>
       </div>
     </header>
 
     <div class="notice" id="access" hidden>
-      Plexo needs access to websites to send your sign-in with each download.
+      Plexo Ultra needs access to websites to send your sign-in cookies with each download.
       <button type="button" class="primary" id="grant">Allow access</button>
     </div>
 
+    <div id="live-bar" hidden>
+      <span class="pill" id="live-pill"></span>
+      <span class="mono muted" id="live-engine"></span>
+    </div>
+
     <div id="closed" hidden>
-      <div class="title">Plexo isn’t open</div>
-      <div class="muted">Downloads stay in the browser until it is.</div>
+      <div class="title">Plexo Ultra isn’t open</div>
+      <div class="muted">Downloads stay in the browser until the desktop app is running.</div>
       <div style="display: flex; align-items: center; gap: 12px">
-        <button type="button" id="open-plexo">Open Plexo</button>
-        <a href="https://getplexo.app" target="_blank" rel="noreferrer">Get Plexo</a>
+        <button type="button" class="primary" id="open-plexo">Open Plexo Ultra</button>
+        <a
+          href="https://github.com/Amirwopi/Plexo-Ultra/releases/latest"
+          target="_blank"
+          rel="noreferrer"
+          >Get Plexo Ultra</a
+        >
       </div>
+    </div>
+
+    <form id="quick-send">
+      <div class="input-row">
+        <input
+          type="text"
+          id="quick-url"
+          class="mono"
+          placeholder="Paste download or magnet URL…"
+          aria-label="Download or magnet URL"
+          autocomplete="off"
+        />
+        <button type="submit" class="primary" id="quick-submit">Send</button>
+      </div>
+      <div id="quick-feedback" role="status" hidden></div>
+    </form>
+
+    <div class="row" id="proxy-row" hidden>
+      <div class="proxy-head">
+        <label class="title" for="proxy-select">Proxy routing</label>
+        <span class="mono muted" style="font-size: 10.5px" id="proxy-hint"></span>
+      </div>
+      <select id="proxy-select" aria-label="Proxy routing for browser downloads">
+        <option value="network">Per-network settings</option>
+        <option value="direct">Direct (no proxy)</option>
+      </select>
     </div>
 
     <label class="row" for="capture">
@@ -97,7 +196,7 @@
     </label>
 
     <footer>
-      <span>Right-click any link › Download with Plexo</span>
+      <span>Right-click link, media or URL › Plexo Ultra</span>
       <button type="button" class="ghost" id="options">Options</button>
     </footer>
     <script src="popup.js"></script>

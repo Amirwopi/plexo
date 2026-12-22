@@ -2,16 +2,16 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Plexo extension options</title>
+    <title>Plexo Ultra — Extension options</title>
     <link rel="stylesheet" href="ui.css" />
     <style>
       main {
-        max-width: 680px;
+        max-width: 700px;
         margin: 0 auto;
-        padding: 48px 20px 64px;
+        padding: 44px 20px 64px;
         display: flex;
         flex-direction: column;
-        gap: 28px;
+        gap: 26px;
       }
       header {
         display: flex;
@@ -41,8 +41,8 @@
       }
       .card .row {
         flex-wrap: wrap;
-        gap: 16px;
-        padding: 16px 18px;
+        gap: 14px;
+        padding: 15px 18px;
       }
       .card .row:last-child {
         border-bottom: none;
@@ -82,8 +82,8 @@
       <header>
         <img src="icons/icon-128.png" alt="" />
         <div class="grow">
-          <h1>Plexo</h1>
-          <div class="muted">Extension options</div>
+          <h1>Plexo Ultra</h1>
+          <div class="muted">Browser extension options (Chrome &amp; Firefox)</div>
         </div>
       </header>
 
@@ -92,10 +92,10 @@
         <div class="card">
           <label class="row" for="capture">
             <span class="grow">
-              <span class="title">Capture downloads</span>
+              <span class="title">Capture browser downloads</span>
               <span class="muted"
-                >Every download this browser starts opens in Plexo. If Plexo isn’t open, the browser
-                keeps it.</span
+                >Automatically hand browser downloads to Plexo Ultra with your cookies and referer.
+                If Plexo Ultra isn’t open, the browser keeps them.</span
               >
             </span>
             <input type="checkbox" role="switch" class="switch" id="capture" />
@@ -110,11 +110,53 @@
               id="min-mb"
               min="1"
               step="1"
-              style="width: 64px"
+              style="width: 68px"
               aria-label="Minimum size in megabytes"
             />
             <span class="mono muted">MB</span>
             <input type="checkbox" role="switch" class="switch" id="skip-small" />
+          </div>
+          <form class="row" id="add-ext" style="flex-direction: column; align-items: stretch">
+            <span class="title">Skip file extensions</span>
+            <span class="muted"
+              >Automatic capture skips these extensions (e.g. <span class="mono">html</span>,
+              <span class="mono">pdf</span>, <span class="mono">svg</span>). Right-click › Download
+              with Plexo Ultra always works.</span
+            >
+            <span style="display: flex; gap: 8px">
+              <input
+                type="text"
+                id="ext-input"
+                placeholder="pdf, html, txt"
+                aria-label="File extension to ignore"
+                class="mono"
+                style="flex: 1; min-width: 0"
+              />
+              <button type="submit">Add</button>
+            </span>
+            <span id="ext-error" role="alert" style="color: var(--warn)" hidden
+              >Enter letters or digits only (for example: pdf).</span
+            >
+          </form>
+          <div class="chips" id="exts" hidden></div>
+        </div>
+      </section>
+
+      <section>
+        <h2>Proxy routing</h2>
+        <div class="card">
+          <div class="row">
+            <label class="grow" for="proxy-select">
+              <span class="title">Default proxy for browser downloads</span>
+              <span class="muted"
+                >Probes and pre-selects this proxy profile in Plexo Ultra when a link arrives from
+                your browser. Credentials stay encrypted inside Plexo Ultra.</span
+              >
+            </label>
+            <select id="proxy-select" style="min-width: 220px" aria-label="Default proxy profile">
+              <option value="network">Per-network settings</option>
+              <option value="direct">Direct (no proxy)</option>
+            </select>
           </div>
         </div>
       </section>
@@ -125,7 +167,7 @@
           <form class="row" id="add-site" style="flex-direction: column; align-items: stretch">
             <span class="muted"
               >Downloads from these sites and their subdomains stay in the browser. Right-click ›
-              Download with Plexo still works on them.</span
+              Download with Plexo Ultra still works on them.</span
             >
             <span style="display: flex; gap: 8px">
               <input
@@ -144,7 +186,7 @@
           </form>
           <ul id="sites"></ul>
           <div class="row muted" id="no-sites" style="border-top: 0.5px solid var(--border)">
-            No sites yet. Every site’s downloads go to Plexo.
+            No sites yet. Every site’s downloads go to Plexo Ultra.
           </div>
         </div>
       </section>
@@ -159,7 +201,8 @@
               >
               <span class="mono muted" id="port"></span>
             </span>
-            <button type="button" id="open-plexo" hidden>Open Plexo</button>
+            <button type="button" id="refresh-connection">Refresh</button>
+            <button type="button" class="primary" id="open-plexo" hidden>Open Plexo Ultra</button>
           </div>
         </div>
       </section>
@@ -174,6 +217,12 @@
         >
         <a href="https://github.com/Amirwopi/Plexo-Ultra" target="_blank" rel="noreferrer"
           >GitHub</a
+        >
+        <a
+          href="https://github.com/Amirwopi/Plexo-Ultra/blob/main/docs/extension/privacy/index.html"
+          target="_blank"
+          rel="noreferrer"
+          >Privacy</a
         >
       </div>
     </main>

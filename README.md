@@ -107,6 +107,23 @@ Get the latest prebuilt installers and packages from **[GitHub Releases](https:/
   - **Fedora / RHEL / openSUSE (`.rpm`):** `sudo dnf install ./plexo-*.rpm`
   - **Arch / No-FUSE (`.tar.gz`):** `tar xzf plexo-*.tar.gz` and run `./plexo`.
 
+### Browser Extension (Chrome, Edge, Brave & Firefox)
+
+Plexo Ultra ships a dedicated Manifest V3 extension for Chromium-based browsers and Firefox (`extension/`). It automatically captures browser downloads with authenticated cookies/referer, adds right-click capture for links, videos, audio, images, and selected URLs, syncs live download speeds/badge counts, includes a popup **Quick Send** box, and lets you route browser captures through any of your saved Plexo Ultra **Proxy Profiles**.
+
+Build locally (outputs unpacked folders plus ready-to-share `.zip` / `.xpi` packages into `extension/dist/`):
+
+```bash
+pnpm run build:extension
+```
+
+- **Chrome / Edge / Brave / Opera / Vivaldi:**
+  1. Download `plexo-ultra-extension-chrome-v<version>.zip` from GitHub Releases and extract it (or use `extension/dist/chrome/` after building).
+  2. Open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and pick the extracted folder.
+- **Firefox:**
+  - **Quick test (`about:debugging`):** Open `about:debugging#/runtime/this-firefox` -> **Load Temporary Add-on...** -> pick `extension/dist/firefox/manifest.json` or `plexo-ultra-extension-firefox-v<version>.xpi`.
+  - **Permanent install (Firefox Developer Edition / Nightly / Waterfox / LibreWolf):** Set `xpinstall.signatures.required` to `false` in `about:config`, then drag `plexo-ultra-extension-firefox-v<version>.xpi` into Firefox (or sign it on Mozilla AMO for standard Firefox Release).
+
 ---
 
 ## How It Works

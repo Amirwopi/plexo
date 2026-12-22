@@ -10,6 +10,21 @@
 
   root.PlexoChangelog = [
     {
+      version: 'v1.1.7',
+      items: [
+        {
+          kind: 'new',
+          title: 'Dedicated Plexo Ultra Chrome & Firefox browser extension',
+          text: 'Shipped the dedicated Plexo Ultra Manifest V3 extension for Chrome/Edge/Brave (`.zip`) and Firefox (`.xpi`, gecko id `plexo-ultra@amirwopi.github.io`) with popup Quick Send, right-click link/media/image/selection capture, ignored file-extension filters, live active-download badge & speed status, and saved Proxy Profile routing.'
+        },
+        {
+          kind: 'improved',
+          title: 'Proxy-aware browser bridge & handoff',
+          text: 'Extended the localhost browser bridge (`/ping` and `/add`) to expose sanitized enabled proxy profiles and live download metrics, probe captured links through the chosen proxy profile, pre-select that profile in New Download, and hand off explicit manual sends even when initial probing fails.'
+        }
+      ]
+    },
+    {
       version: 'v1.1.6',
       items: [
         {
